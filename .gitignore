@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-tests/
+coverage/
+*.log
+.DS_Store
+.env
+.env.local
+.vouchci-tmp/
+DELIVERY.md

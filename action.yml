@@ -1,0 +1,103 @@
+name: 'VouchCI — AI PR Verification Gate'
+description: 'Zero-LLM-cost PR gate: catches AI slop, fake/tautological tests via diff-scoped mutation testing, and CLAUDE.md/MCP token bloat.'
+author: 'VouchCI Contributors'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  base:
+    description: 'Base git ref to diff against (defaults to PR base ref/SHA from GitHub Actions event).'
+    required: false
+    default: ''
+  head:
+    description: 'Head git ref to diff against (defaults to HEAD).'
+    required: false
+    default: ''
+  mutate:
+    description: 'Enable JS/TS diff-scoped mutation testing on changed lines (true/false). Disabled by default for zero-execution safety on untrusted PRs.'
+    required: false
+    default: 'false'
+  test-command:
+    description: 'Trusted test command used during diff-scoped mutation testing (e.g. "npm test").'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Override minimum severity that fails CI: error, warning, or never (defaults to vouchci.config.json or error).'
+    required: false
+    default: ''
+  post-comment:
+    description: 'Post or update a sticky summary comment on the Pull Request (true/false).'
+    required: false
+    default: 'true'
+  sarif-file:
+    description: 'Optional output path to write a SARIF 2.1.0 report for GitHub Code Scanning.'
+    required: false
+    default: ''
+  version:
+    description: 'Pinned npm version of vouchci to execute (ignored when local action dist/cli.js is present).'
+    required: false
+    default: '0.1.0'
+  github-token:
+    description: 'GitHub token with pull-requests: write permission for posting PR comments.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  score:
+    description: 'Overall Vouch Score from 0 to 100.'
+    value: ${{ steps.run-vouchci.outputs.score }}
+  verdict:
+    description: 'Overall verdict: pass, warn, or fail.'
+    value: ${{ steps.run-vouchci.outputs.verdict }}
+  findings-count:
+    description: 'Total number of findings detected.'
+    value: ${{ steps.run-vouchci.outputs.findings_count }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run VouchCI
+      id: run-vouchci
+      shell: bash
+      env:
+        MSYS_NO_PATHCONV: '1'
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        VOUCHCI_BASE: ${{ inputs.base }}
+        VOUCHCI_HEAD: ${{ inputs.head }}
+        VOUCHCI_MUTATE: ${{ inputs.mutate }}
+        VOUCHCI_TEST_COMMAND: ${{ inputs.test-command }}
+        VOUCHCI_FAIL_ON: ${{ inputs.fail-on }}
+        VOUCHCI_POST_COMMENT: ${{ inputs.post-comment }}
+        VOUCHCI_SARIF_FILE: ${{ inputs.sarif-file }}
+        VOUCHCI_VERSION: ${{ inputs.version }}
+        VOUCHCI_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::error::VouchCI requires Node.js >= 20. Add actions/setup-node@v4 before this step."
+          exit 2
+        fi
+        NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
+        if [ "$NODE_MAJOR" -lt 20 ]; then
+          echo "::error::VouchCI requires Node.js >= 20 (detected v$(node -v))."
+          exit 2
+        fi
+
+        ARGS=("ci")
+        if [ -n "$VOUCHCI_BASE" ]; then ARGS+=("--base" "$VOUCHCI_BASE"); fi
+        if [ -n "$VOUCHCI_HEAD" ]; then ARGS+=("--head" "$VOUCHCI_HEAD"); fi
+        if [ "$VOUCHCI_MUTATE" = "true" ]; then
+          ARGS+=("--mutate")
+        else
+          ARGS+=("--no-mutate")
+        fi
+        if [ -n "$VOUCHCI_TEST_COMMAND" ]; then ARGS+=("--test-cmd" "$VOUCHCI_TEST_COMMAND"); fi
+        if [ -n "$VOUCHCI_FAIL_ON" ]; then ARGS+=("--fail-on" "$VOUCHCI_FAIL_ON"); fi
+        if [ "$VOUCHCI_POST_COMMENT" = "false" ]; then ARGS+=("--no-comment"); fi
+        if [ -n "$VOUCHCI_SARIF_FILE" ]; then ARGS+=("--sarif" "$VOUCHCI_SARIF_FILE"); fi
+
+        if [ -f "$VOUCHCI_ACTION_PATH/dist/cli.js" ] && [ -d "$VOUCHCI_ACTION_PATH/node_modules/typescript" ]; then
+          node "$VOUCHCI_ACTION_PATH/dist/cli.js" "${ARGS[@]}"
+        else
+          npx --yes "vouchci@${VOUCHCI_VERSION}" "${ARGS[@]}"
+        fi

@@ -1,0 +1,67 @@
+{
+  "name": "vouchci",
+  "version": "0.1.0",
+  "description": "Zero-LLM-cost PR verification gate for AI-authored code: catches AI slop, fake/tautological tests via diff-scoped mutation testing, and CLAUDE.md/MCP token bloat & security risks.",
+  "author": "Seif Eddine Amireche (https://github.com/seifeddineamireche)",
+  "keywords": [
+    "ai-slop",
+    "code-review",
+    "github-action",
+    "mutation-testing",
+    "mcp",
+    "claude-code",
+    "cursor",
+    "token-budget",
+    "static-analysis",
+    "ci",
+    "sarif",
+    "devtools"
+  ],
+  "homepage": "https://github.com/seifeddineamireche/vouchci#readme",
+  "bugs": {
+    "url": "https://github.com/seifeddineamireche/vouchci/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seifeddineamireche/vouchci.git"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "vouchci": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./schema.json": "./schema.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "LICENSE",
+    "README.md",
+    "action.yml",
+    "schema.json"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('dist-tests',{recursive:true,force:true});\"",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node scripts/chmod-cli.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "npm run build && node -e \"require('fs').rmSync('dist-tests',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node scripts/run-tests.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "typescript": "^5.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10"
+  }
+}
