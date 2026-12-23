@@ -174,7 +174,7 @@ export function formatMarkdown(report: VouchReport): string {
   let body = lines.join('\n') + footer;
 
   if (body.length > MAX_COMMENT_LENGTH) {
-    const notice = '\n\n*(Report truncated to fit GitHub comment size limit. Run `npx vouchci` locally for full details.)*';
+    const notice = '\n\n*(Report truncated to fit GitHub comment size limit. Run `vouchci` locally for full details.)*';
     body = body.slice(0, MAX_COMMENT_LENGTH - notice.length - footer.length) + notice + footer;
   }
 

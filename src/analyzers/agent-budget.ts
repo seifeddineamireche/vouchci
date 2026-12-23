@@ -129,6 +129,12 @@ function isPinnedPackageArg(baseCmd: string, arg: string): boolean {
     return SEMVER_PIN_RE.test(arg.slice(eqIdx + 2).trim());
   }
 
+  // A package file on the web, such as one of a GitHub release: its name must hold the exact version.
+  if (/^https?:/i.test(arg)) {
+    const fileName = arg.split('/').pop() ?? '';
+    return /^https:/i.test(arg) && /\.(?:tgz|tar\.gz)$/i.test(fileName) && /(?:^|[-_@])v?\d+\.\d+\.\d+/.test(fileName);
+  }
+
   if (arg.startsWith('@')) {
     const secondAt = arg.indexOf('@', 1);
     if (secondAt === -1) return false;
@@ -262,7 +268,9 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
           file: filePath,
           line: srvLine,
           message: `MCP server \`${serverName}\` executes unpinned package \`${pkgArg}\` via \`${baseCmd}\`.`,
-          suggestion: `Pin an exact semver version (e.g. \`${example}\`) to prevent silent supply-chain updates.`,
+          suggestion: /^https?:/i.test(pkgArg)
+            ? 'Use an https URL of a package file with the exact version in its name (e.g. `name-1.2.3.tgz`) to prevent silent supply-chain updates.'
+            : `Pin an exact semver version (e.g. \`${example}\`) to prevent silent supply-chain updates.`,
         });
       }
     }

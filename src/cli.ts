@@ -63,10 +63,10 @@ OPTIONS:
   -h, --help           Show this help message
 
 EXAMPLES:
-  npx vouchci
-  npx vouchci check --base origin/main --mutate --test-cmd "npm test"
-  npx vouchci ci --sarif vouchci.sarif
-  npx vouchci init
+  vouchci
+  vouchci check --base origin/main --mutate --test-cmd "npm test"
+  vouchci ci --sarif vouchci.sarif
+  vouchci init
 `;
 
 function expandEqualsArgs(rawArgv: string[]): string[] {

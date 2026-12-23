@@ -46,10 +46,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run VouchCI
-        env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-        run: npx --yes vouchci@${VERSION} ci --no-mutate
+      - uses: seifeddineamireche/vouchci@v${VERSION}
 `;
 }
 

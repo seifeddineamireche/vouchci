@@ -29,27 +29,35 @@ Coding agents (Claude Code, Cursor, Codex, Copilot) can open a 600-line Pull Req
 
 ## Quickstart
 
-Run locally against your current git diff (zero install required):
+Install the `vouchci` command from the [GitHub release](https://github.com/seifeddineamireche/vouchci/releases):
 
 ```bash
-npx vouchci
+npm install -g --allow-remote=root https://github.com/seifeddineamireche/vouchci/releases/download/v0.1.0/vouchci-0.1.0.tgz
+```
+
+VouchCI is not on the npm registry, so `npx vouchci` does not work. npm 12 installs from a URL only with `--allow-remote`.
+
+Run it against your current git diff:
+
+```bash
+vouchci
 ```
 
 Run with **JS/TS diff-scoped mutation testing** to verify your tests actually catch off-by-one and logic bugs in the lines you changed:
 
 ```bash
-npx vouchci check --base origin/main --mutate --test-cmd "npm test"
+vouchci check --base origin/main --mutate --test-cmd "npm test"
 ```
 
 Scaffold `vouchci.config.json` and `.github/workflows/vouchci.yml` in one command:
 
 ```bash
-npx vouchci init
+vouchci init
 ```
 
 ### Add to GitHub Actions
 
-Use the composite action (`action.yml`) or run the pinned CLI directly:
+Use the composite action, which builds VouchCI from the version that you name. `vouchci init` writes a workflow like this one:
 
 ```yaml
 name: VouchCI PR Gate
@@ -156,7 +164,7 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 
 ### 4. Agent & MCP Static Security Audit
 - `security/mcp-dangerous-command` — Flags raw shell invocation (`bash`, `sh`, `powershell`, `cmd`) or destructive/remote-exec commands (`curl | sh`, `rm -rf`).
-- `security/mcp-unpinned-package` — Flags unpinned `npx`/`bunx`/`pnpx` (`@x.y.z`) and Python `uvx` (`==x.y.z`) packages.
+- `security/mcp-unpinned-package` — Flags unpinned `npx`/`bunx`/`pnpx` (`@x.y.z`, or an https URL of a file such as `name-x.y.z.tgz`) and Python `uvx` (`==x.y.z`) packages.
 - `security/mcp-broad-filesystem` — Flags MCP servers granted `/`, `~`, `$HOME`, `/etc`, `/root`, `..`, or `C:\` filesystem access.
 - `security/mcp-hardcoded-secret` — Flags literal credentials committed inside MCP `env` blocks or remote HTTP `headers` (supporting `${VAR}`, `${env:VAR}`, `${input:...}`, and `%VAR%` references).
 - `security/mcp-insecure-url` — Flags non-localhost remote MCP endpoints using unencrypted `http://`.
@@ -215,7 +223,7 @@ vouchci [check|ci|init|rules] [options]
 
 ## Programmatic API & Custom Rule Plugins
 
-Write custom deterministic verification rules in 10 lines of TypeScript:
+Write custom deterministic verification rules in 10 lines of TypeScript. Install VouchCI in your project first, with the command above and `--save-dev` in place of `-g`. For npm 12, also put `allow-remote=root` in the `.npmrc` of the project:
 
 ```ts
 import { analyze, type RulePlugin } from 'vouchci';

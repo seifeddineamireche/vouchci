@@ -94,6 +94,27 @@ describe('analyzeAgentBudget', () => {
     assert.ok(ids.includes('security/mcp-hardcoded-secret'));
   });
 
+  it('takes a package file on the web for pinned only when its name holds the version', () => {
+    const release = 'https://github.com/seifeddineamireche/mcpbunker/releases/download/v0.1.0/mcpbunker-0.1.0.tgz';
+    const unpinned = (spec: string): boolean => {
+      const mcp = JSON.stringify({ mcpServers: { fs: { command: 'npx', args: ['-y', '--allow-remote=root', spec, 'proxy'] } } });
+      const { findings } = analyzeAgentBudget({
+        cwd: process.cwd(),
+        files: [makeFileDiff('.mcp.json', mcp, 'added')],
+        config: DEFAULT_CONFIG,
+        readBaseFile: () => null,
+        readHeadFile: () => mcp,
+      });
+      return findings.some((f) => f.ruleId === 'security/mcp-unpinned-package');
+    };
+    assert.equal(unpinned(release), false);
+    assert.equal(unpinned('https://github.com/o/r/archive/refs/tags/v1.2.3.tar.gz'), false);
+    assert.equal(unpinned(release.replace('https:', 'http:')), true);
+    assert.equal(unpinned('https://example.com/releases/latest/download/server.tgz'), true);
+    assert.equal(unpinned('https://example.com/v1.2.3/server.tgz'), true);
+    assert.equal(unpinned('https://example.com/server-1.2.3.tgz?ref=main'), true);
+  });
+
   it('accepts clean pinned .mcp.json using env interpolation', () => {
     const safeMcp = JSON.stringify(
       {

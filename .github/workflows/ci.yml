@@ -40,6 +40,31 @@ jobs:
       - name: Verify npm package contents
         run: npm pack --dry-run
 
+  action:
+    name: GitHub Action from a fresh checkout
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: ./
+        id: vouchci
+        with:
+          base: HEAD~1
+          fail-on: never
+          post-comment: 'false'
+
+      - name: Check the outputs
+        env:
+          SCORE: ${{ steps.vouchci.outputs.score }}
+          VERDICT: ${{ steps.vouchci.outputs.verdict }}
+        run: test -n "$SCORE" && test -n "$VERDICT"
+
   dogfood-vouchci:
     name: Dogfood VouchCI on PR
     if: github.event_name == 'pull_request'

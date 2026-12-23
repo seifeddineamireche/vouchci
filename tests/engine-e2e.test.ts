@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { analyze } from '../src/engine.js';
+import { analyze, VERSION } from '../src/engine.js';
 import { formatJson, formatSarif } from '../src/reporters/json.js';
 import { formatMarkdown, STICKY_COMMENT_MARKER } from '../src/reporters/markdown.js';
 import { formatTerminal } from '../src/reporters/terminal.js';
@@ -15,6 +15,14 @@ function git(cwd: string, args: string[]): string {
 }
 
 describe('end-to-end engine & CLI in a real git repo', () => {
+  it('names the release of this version in the README', () => {
+    const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf8');
+    const file = `https://github.com/seifeddineamireche/vouchci/releases/download/v${VERSION}/vouchci-${VERSION}.tgz`;
+    assert.ok(readme.includes(`npm install -g --allow-remote=root ${file}\n`));
+    assert.ok(readme.includes(`uses: seifeddineamireche/vouchci@v${VERSION}\n`));
+    assert.doesNotMatch(readme, /^npx vouchci/m);
+  });
+
   it('analyzes a real feature branch diff, generates all 4 report formats, and exits non-zero on errors', async () => {
     const repoDir = mkdtempSync(join(tmpdir(), 'vouchci-e2e-'));
     try {
@@ -98,7 +106,9 @@ describe('end-to-end engine & CLI in a real git repo', () => {
       const initRes = runInit(repoDir);
       assert.equal(initRes.created.length, 2);
       assert.equal(existsSync(join(repoDir, 'vouchci.config.json')), true);
-      assert.equal(existsSync(join(repoDir, '.github', 'workflows', 'vouchci.yml')), true);
+      const workflow = readFileSync(join(repoDir, '.github', 'workflows', 'vouchci.yml'), 'utf8');
+      assert.ok(workflow.includes(`\n      - uses: seifeddineamireche/vouchci@v${VERSION}\n`));
+      assert.ok(!workflow.includes('npx'));
 
       // Re-running init without --force skips existing files
       const initRes2 = runInit(repoDir);

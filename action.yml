@@ -34,10 +34,6 @@ inputs:
     description: 'Optional output path to write a SARIF 2.1.0 report for GitHub Code Scanning.'
     required: false
     default: ''
-  version:
-    description: 'Pinned npm version of vouchci to execute (ignored when local action dist/cli.js is present).'
-    required: false
-    default: '0.1.0'
   github-token:
     description: 'GitHub token with pull-requests: write permission for posting PR comments.'
     required: false
@@ -57,6 +53,25 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    # Builds the ref that the workflow names in "uses:", so nothing else decides which code runs.
+    - name: Build VouchCI
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::error::VouchCI requires Node.js >= 20. Add actions/setup-node@v4 before this step."
+          exit 2
+        fi
+        NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
+        if [ "$NODE_MAJOR" -lt 20 ]; then
+          echo "::error::VouchCI requires Node.js >= 20 (detected $(node -v))."
+          exit 2
+        fi
+        if [ ! -f dist/cli.js ] || [ ! -d node_modules/typescript ]; then
+          npm ci --include=dev --no-audit --no-fund --silent
+          npm run build --silent
+        fi
+
     - name: Run VouchCI
       id: run-vouchci
       shell: bash
@@ -70,19 +85,8 @@ runs:
         VOUCHCI_FAIL_ON: ${{ inputs.fail-on }}
         VOUCHCI_POST_COMMENT: ${{ inputs.post-comment }}
         VOUCHCI_SARIF_FILE: ${{ inputs.sarif-file }}
-        VOUCHCI_VERSION: ${{ inputs.version }}
         VOUCHCI_ACTION_PATH: ${{ github.action_path }}
       run: |
-        if ! command -v node >/dev/null 2>&1; then
-          echo "::error::VouchCI requires Node.js >= 20. Add actions/setup-node@v4 before this step."
-          exit 2
-        fi
-        NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
-        if [ "$NODE_MAJOR" -lt 20 ]; then
-          echo "::error::VouchCI requires Node.js >= 20 (detected v$(node -v))."
-          exit 2
-        fi
-
         ARGS=("ci")
         if [ -n "$VOUCHCI_BASE" ]; then ARGS+=("--base" "$VOUCHCI_BASE"); fi
         if [ -n "$VOUCHCI_HEAD" ]; then ARGS+=("--head" "$VOUCHCI_HEAD"); fi
@@ -96,8 +100,4 @@ runs:
         if [ "$VOUCHCI_POST_COMMENT" = "false" ]; then ARGS+=("--no-comment"); fi
         if [ -n "$VOUCHCI_SARIF_FILE" ]; then ARGS+=("--sarif" "$VOUCHCI_SARIF_FILE"); fi
 
-        if [ -f "$VOUCHCI_ACTION_PATH/dist/cli.js" ] && [ -d "$VOUCHCI_ACTION_PATH/node_modules/typescript" ]; then
-          node "$VOUCHCI_ACTION_PATH/dist/cli.js" "${ARGS[@]}"
-        else
-          npx --yes "vouchci@${VOUCHCI_VERSION}" "${ARGS[@]}"
-        fi
+        node "$VOUCHCI_ACTION_PATH/dist/cli.js" "${ARGS[@]}"
