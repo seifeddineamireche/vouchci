@@ -1,6 +1,6 @@
 {
   "name": "vouchci",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-LLM-cost PR verification gate for AI-authored code: catches AI slop, fake/tautological tests via diff-scoped mutation testing, and CLAUDE.md/MCP token bloat & security risks.",
   "author": "Seif Eddine Amireche (https://github.com/seifeddineamireche)",
   "keywords": [
@@ -28,7 +28,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "vouchci": "./dist/cli.js"
+    "vouchci": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -15,9 +15,9 @@ function getPackageVersion(): string {
     const dir = dirname(fileURLToPath(import.meta.url));
     const pkgPath = resolve(dir, '..', 'package.json');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version ?? '0.1.0';
+    return pkg.version ?? '0.1.1';
   } catch {
-    return '0.1.0';
+    return '0.1.1';
   }
 }
 

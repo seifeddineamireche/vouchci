@@ -17,10 +17,9 @@ function git(cwd: string, args: string[]): string {
 describe('end-to-end engine & CLI in a real git repo', () => {
   it('names the release of this version in the README', () => {
     const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf8');
-    const file = `https://github.com/seifeddineamireche/vouchci/releases/download/v${VERSION}/vouchci-${VERSION}.tgz`;
-    assert.ok(readme.includes(`npm install -g --allow-remote=root ${file}\n`));
+    assert.ok(readme.includes('npm install -g vouchci\n'));
     assert.ok(readme.includes(`uses: seifeddineamireche/vouchci@v${VERSION}\n`));
-    assert.doesNotMatch(readme, /^npx vouchci/m);
+    assert.doesNotMatch(readme, /allow-remote|not on the npm registry/);
   });
 
   it('analyzes a real feature branch diff, generates all 4 report formats, and exits non-zero on errors', async () => {

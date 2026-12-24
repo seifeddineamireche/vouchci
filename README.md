@@ -29,13 +29,11 @@ Coding agents (Claude Code, Cursor, Codex, Copilot) can open a 600-line Pull Req
 
 ## Quickstart
 
-Install the `vouchci` command from the [GitHub release](https://github.com/seifeddineamireche/vouchci/releases):
+Install the `vouchci` command (Node.js 20 or later):
 
 ```bash
-npm install -g --allow-remote=root https://github.com/seifeddineamireche/vouchci/releases/download/v0.1.0/vouchci-0.1.0.tgz
+npm install -g vouchci
 ```
-
-VouchCI is not on the npm registry, so `npx vouchci` does not work. npm 12 installs from a URL only with `--allow-remote`.
 
 Run it against your current git diff:
 
@@ -80,7 +78,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: seifeddineamireche/vouchci@v0.1.0
+      - uses: seifeddineamireche/vouchci@v0.1.1
         with:
           sarif-file: vouchci.sarif
 ```
@@ -223,7 +221,7 @@ vouchci [check|ci|init|rules] [options]
 
 ## Programmatic API & Custom Rule Plugins
 
-Write custom deterministic verification rules in 10 lines of TypeScript. Install VouchCI in your project first, with the command above and `--save-dev` in place of `-g`. For npm 12, also put `allow-remote=root` in the `.npmrc` of the project:
+Write custom deterministic verification rules in 10 lines of TypeScript. Install VouchCI in your project first with `npm install --save-dev vouchci`:
 
 ```ts
 import { analyze, type RulePlugin } from 'vouchci';
