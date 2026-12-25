@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { VERSION } from '../engine.js';
 
-const DEFAULT_CONFIG_TEMPLATE = `{
+export const DEFAULT_CONFIG_TEMPLATE = `{
   "$schema": "https://raw.githubusercontent.com/seifeddineamireche/vouchci/main/schema.json",
   "failOn": "error",
   "budget": {

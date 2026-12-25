@@ -185,6 +185,14 @@ export function parseUnifiedDiff(rawDiff: string): DiffFile[] {
         // `\ No newline at end of file`
         continue;
       }
+      if (line === '') {
+        // An empty context line whose space was cut off (`diff.suppressBlankEmpty`, or a trimmed patch file)
+        oldLine += 1;
+        newLine += 1;
+        oldRemaining -= 1;
+        newRemaining -= 1;
+        continue;
+      }
       // Unexpected line ends the current hunk cleanly and falls through to header handling
       currentHunk = null;
       oldRemaining = 0;
@@ -324,6 +332,17 @@ function runGit(cwd: string, args: string[]): string {
   });
 }
 
+/** Root of the repository that holds `cwd`, and `cwd` inside it, or `null` when there is no repository. */
+export function locateInRepo(cwd: string): { root: string; folder: string } | null {
+  try {
+    const root = runGit(cwd, ['rev-parse', '--show-toplevel']).replace(/\r?\n$/, '');
+    const folder = runGit(cwd, ['rev-parse', '--show-prefix']).replace(/\/?\r?\n$/, '');
+    return root ? { root, folder } : null;
+  } catch {
+    return null;
+  }
+}
+
 function assertGitRepository(cwd: string): void {
   if (!existsSync(cwd)) {
     throw new Error(`Working directory does not exist: ${cwd}`);
@@ -376,6 +395,49 @@ export interface GitDiffResult {
   headRef: string;
   resolvedBaseRef: string;
   isWorkingTree: boolean;
+  /** What was compared, as arguments of `git diff`. */
+  range: string[];
+}
+
+/** Runs `git diff` for a range; the diff goes into the result together with it. */
+function diffRange(cwd: string, range: string[]): Pick<GitDiffResult, 'rawDiff' | 'range'> {
+  return { rawDiff: runGit(cwd, ['diff', ...SAFE_GIT_DIFF_FLAGS, ...range]), range };
+}
+
+/**
+ * A `.gitattributes` line such as `*.ts -diff` makes git call a source file binary and leave its lines out of the
+ * diff, so a pull request could hide all of its code. This reads those files again as text. Real binary files
+ * have a NUL byte near their start, which is how git itself knows them.
+ */
+export function revealHiddenTextFiles(
+  cwd: string,
+  range: string[],
+  files: DiffFile[],
+  readFile: (file: DiffFile) => string | null,
+): DiffFile[] {
+  const hidden = files.filter((f) => {
+    if (!f.isBinary) return false;
+    const content = readFile(f);
+    return content !== null && !content.slice(0, 8000).includes('\0');
+  });
+  if (hidden.length === 0) return files;
+
+  const revealed = new Map<string, DiffFile>();
+  for (let i = 0; i < hidden.length; i += 100) {
+    const paths = hidden.slice(i, i + 100).flatMap((f) => (f.oldPath ? [f.oldPath, f.path] : [f.path]));
+    const raw = runGit(cwd, ['--literal-pathspecs', 'diff', '--text', ...SAFE_GIT_DIFF_FLAGS, ...range, '--', ...paths]);
+    for (const file of parseUnifiedDiff(raw)) revealed.set(file.path, file);
+  }
+  return files.map((f) => (f.isBinary ? (revealed.get(f.path) ?? f) : f));
+}
+
+/** New files that git does not follow yet, which `git diff` leaves out. */
+export function listUntrackedFiles(cwd: string): string[] {
+  try {
+    return runGit(cwd, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 function diffBetweenRefs(cwd: string, base: string, head: string): GitDiffResult {
@@ -394,9 +456,8 @@ function diffBetweenRefs(cwd: string, base: string, head: string): GitDiffResult
   const mergeBase = getMergeBase(cwd, baseSha, headSha);
   const compareFrom = mergeBase ?? baseSha;
 
-  const rawDiff = runGit(cwd, ['diff', ...SAFE_GIT_DIFF_FLAGS, '--end-of-options', compareFrom, headSha]);
   return {
-    rawDiff,
+    ...diffRange(cwd, ['--end-of-options', compareFrom, headSha]),
     baseRef: safeBase,
     headRef: safeHead,
     resolvedBaseRef: compareFrom,
@@ -415,9 +476,8 @@ export function resolveGitDiff(options: {
 
   if (staged) {
     const hasHead = resolveCommitSha(cwd, 'HEAD') !== null;
-    const rawDiff = runGit(cwd, ['diff', '--cached', ...SAFE_GIT_DIFF_FLAGS]);
     return {
-      rawDiff,
+      ...diffRange(cwd, ['--cached']),
       baseRef: hasHead ? 'HEAD' : EMPTY_TREE_SHA,
       headRef: 'STAGED',
       resolvedBaseRef: hasHead ? 'HEAD' : EMPTY_TREE_SHA,
@@ -455,9 +515,8 @@ export function resolveGitDiff(options: {
   // Local mode: prefer uncommitted changes against HEAD, then staged on 0-commit repo, then last commit
   const hasHead = resolveCommitSha(cwd, 'HEAD') !== null;
   if (!hasHead) {
-    const stagedDiff = runGit(cwd, ['diff', '--cached', ...SAFE_GIT_DIFF_FLAGS]);
     return {
-      rawDiff: stagedDiff,
+      ...diffRange(cwd, ['--cached']),
       baseRef: EMPTY_TREE_SHA,
       headRef: 'STAGED',
       resolvedBaseRef: EMPTY_TREE_SHA,
@@ -465,10 +524,10 @@ export function resolveGitDiff(options: {
     };
   }
 
-  const workingDiff = runGit(cwd, ['diff', ...SAFE_GIT_DIFF_FLAGS, 'HEAD']);
-  if (workingDiff.trim().length > 0) {
+  const working = diffRange(cwd, ['HEAD']);
+  if (working.rawDiff.trim().length > 0) {
     return {
-      rawDiff: workingDiff,
+      ...working,
       baseRef: 'HEAD',
       headRef: 'WORKING_TREE',
       resolvedBaseRef: 'HEAD',
@@ -477,9 +536,8 @@ export function resolveGitDiff(options: {
   }
 
   if (resolveCommitSha(cwd, 'HEAD~1')) {
-    const lastCommitDiff = runGit(cwd, ['diff', ...SAFE_GIT_DIFF_FLAGS, 'HEAD~1', 'HEAD']);
     return {
-      rawDiff: lastCommitDiff,
+      ...diffRange(cwd, ['HEAD~1', 'HEAD']),
       baseRef: 'HEAD~1',
       headRef: 'HEAD',
       resolvedBaseRef: 'HEAD~1',
@@ -488,9 +546,8 @@ export function resolveGitDiff(options: {
   }
 
   // Single-commit repo with clean working tree: diff against empty tree
-  const rootCommitDiff = runGit(cwd, ['diff', ...SAFE_GIT_DIFF_FLAGS, EMPTY_TREE_SHA, 'HEAD']);
   return {
-    rawDiff: rootCommitDiff,
+    ...diffRange(cwd, [EMPTY_TREE_SHA, 'HEAD']),
     baseRef: EMPTY_TREE_SHA,
     headRef: 'HEAD',
     resolvedBaseRef: EMPTY_TREE_SHA,
@@ -521,6 +578,44 @@ export function readFileAtGitRef(cwd: string, ref: string, filePath: string): st
   } catch {
     return null;
   }
+}
+
+/**
+ * Reads many files with one git process, because starting one for each file takes most of the time of a run.
+ * A file that is not in the result (missing there, or an odd name) can still be read with `readFileAtGitRef`.
+ */
+export function readFilesAtGitRef(cwd: string, ref: string, filePaths: string[]): Map<string, string> {
+  const contents = new Map<string, string>();
+  if (ref === EMPTY_TREE_SHA || ref === 'WORKING_TREE') return contents;
+  const paths = filePaths.filter((p) => !/[\n\0]/.test(p));
+  if (paths.length < 2) return contents;
+
+  let output: Buffer;
+  try {
+    const prefix = ref === 'STAGED' ? '' : assertSafeGitRef(ref);
+    output = execFileSync('git', ['cat-file', '--batch'], {
+      cwd,
+      input: paths.map((p) => `${prefix}:${p}\n`).join(''),
+      maxBuffer: MAX_BUFFER,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch {
+    return contents;
+  }
+
+  // For each file: `<id> blob <size>`, the content and a line break, or one line that says `missing`
+  let offset = 0;
+  for (const path of paths) {
+    const lineEnd = output.indexOf(0x0a, offset);
+    if (lineEnd === -1) break;
+    const header = /^[0-9a-f]+ (\w+) (\d+)$/.exec(output.toString('utf8', offset, lineEnd));
+    offset = lineEnd + 1;
+    if (!header) continue;
+    const end = offset + Number(header[2]);
+    if (header[1] === 'blob') contents.set(path, output.toString('utf8', offset, end));
+    offset = end + 1;
+  }
+  return contents;
 }
 
 export function readWorkingTreeFile(cwd: string, filePath: string): string | null {

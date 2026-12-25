@@ -105,7 +105,10 @@ export interface MutationConfig {
 }
 
 export interface RuleContext {
+  /** Folder in which VouchCI runs. */
   cwd: string;
+  /** Root of the repository, which the paths in `files` are relative to. The same as `cwd` when it is not set. */
+  repoRoot?: string;
   files: DiffFile[];
   config: VouchConfig;
   readHeadFile: (filePath: string) => string | null;

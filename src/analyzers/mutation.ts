@@ -4,10 +4,9 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import type { DiffFile, Finding, MutantRecord, MutationSummary, RuleContext } from '../types.js';
 import { resolveSafeRepoPath } from '../security/redact.js';
+import { createLineLookup, forEachNode, getScriptKind, TEST_FILE_PATTERN } from './source.js';
 
 const JS_TS_SOURCE_EXT = /\.[cm]?[jt]sx?$/i;
-const TEST_FILE_PATTERN =
-  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:^|\/)(?:test|spec)\.[cm]?[jt]sx?$|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
 const SENSITIVE_ENV_VARS = [
   'GITHUB_TOKEN',
@@ -44,13 +43,6 @@ const BINARY_MUTATIONS: Partial<Record<ts.SyntaxKind, { label: string; replaceme
   [ts.SyntaxKind.BarBarToken]: { label: 'LogicalFlip', replacement: '&&' },
 };
 
-function getScriptKind(filePath: string): ts.ScriptKind {
-  if (/\.tsx$/i.test(filePath)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/i.test(filePath)) return ts.ScriptKind.JSX;
-  if (/\.[cm]?js$/i.test(filePath)) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
-}
-
 function isInsideTypeNode(node: ts.Node): boolean {
   let cur: ts.Node | undefined = node.parent;
   while (cur) {
@@ -69,12 +61,14 @@ export function discoverDiffMutants(file: DiffFile, content: string): MutantCand
 
   const sf = ts.createSourceFile(file.path, content, ts.ScriptTarget.Latest, true, getScriptKind(file.path));
 
-  function visit(node: ts.Node): void {
+  const lineOf = createLineLookup(content);
+
+  forEachNode(sf, (node) => {
     if (ts.isBinaryExpression(node)) {
       const opToken = node.operatorToken;
       const spec = BINARY_MUTATIONS[opToken.kind];
       if (spec) {
-        const line = sf.getLineAndCharacterOfPosition(opToken.getStart(sf)).line + 1;
+        const line = lineOf(opToken.getStart(sf));
         if (file.addedLineNumbers.has(line)) {
           candidates.push({
             file: file.path,
@@ -91,7 +85,7 @@ export function discoverDiffMutants(file: DiffFile, content: string): MutantCand
       (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) &&
       !isInsideTypeNode(node)
     ) {
-      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      const line = lineOf(node.getStart(sf));
       if (file.addedLineNumbers.has(line)) {
         const isTrue = node.kind === ts.SyntaxKind.TrueKeyword;
         candidates.push({
@@ -105,11 +99,8 @@ export function discoverDiffMutants(file: DiffFile, content: string): MutantCand
         });
       }
     }
+  });
 
-    ts.forEachChild(node, visit);
-  }
-
-  visit(sf);
   return candidates;
 }
 
@@ -309,17 +300,21 @@ export async function runDiffScopedMutationTesting(
   }
 
   const byFile = new Map<string, MutantCandidate[]>();
-  const fileOriginals = new Map<string, string>();
+  const fileOriginals = new Map<string, { text: string; bytes: Buffer }>();
+  const repoRoot = ctx.repoRoot ?? ctx.cwd;
   let skippedMismatchedFiles = 0;
 
   for (const file of ctx.files) {
     if (file.status === 'deleted' || file.isBinary) continue;
     if (!JS_TS_SOURCE_EXT.test(file.path) || TEST_FILE_PATTERN.test(file.path)) continue;
 
-    const absPath = resolveSafeRepoPath(ctx.cwd, file.path);
+    const absPath = resolveSafeRepoPath(repoRoot, file.path);
     if (!absPath) continue;
 
-    const diskContent = readFileSync(absPath, 'utf8');
+    const bytes = readFileSync(absPath);
+    const diskContent = bytes.toString('utf8');
+    // Writing back a file in another encoding would change every letter that UTF-8 does not know
+    if (!Buffer.from(diskContent, 'utf8').equals(bytes)) continue;
     const headContent = ctx.readHeadFile(file.path);
 
     // Ensure disk matches analyzed head ref so we never mutate wrong lines on disk
@@ -330,7 +325,7 @@ export async function runDiffScopedMutationTesting(
 
     const candidates = discoverDiffMutants(file, diskContent);
     if (candidates.length > 0) {
-      fileOriginals.set(absPath, diskContent);
+      fileOriginals.set(absPath, { text: diskContent, bytes });
       byFile.set(file.path, candidates);
     }
   }
@@ -377,13 +372,13 @@ export async function runDiffScopedMutationTesting(
     };
   }
 
-  let activeFile: { absPath: string; original: string } | null = null;
+  let activeFile: { absPath: string; original: Buffer } | null = null;
   let abortedBySignal = false;
 
   const restoreActiveFile = (): void => {
     if (activeFile) {
       try {
-        writeFileSync(activeFile.absPath, activeFile.original, 'utf8');
+        writeFileSync(activeFile.absPath, activeFile.original);
       } catch {
         // Best-effort emergency restore
       }
@@ -411,14 +406,15 @@ export async function runDiffScopedMutationTesting(
   try {
     for (const candidate of selected) {
       if (abortedBySignal) break;
-      const absPath = resolveSafeRepoPath(ctx.cwd, candidate.file);
+      const absPath = resolveSafeRepoPath(repoRoot, candidate.file);
       if (!absPath) continue;
       const original = fileOriginals.get(absPath);
       if (original === undefined) continue;
 
-      const mutatedContent = original.slice(0, candidate.start) + candidate.mutated + original.slice(candidate.end);
+      const mutatedContent =
+        original.text.slice(0, candidate.start) + candidate.mutated + original.text.slice(candidate.end);
 
-      activeFile = { absPath, original };
+      activeFile = { absPath, original: original.bytes };
       try {
         writeFileSync(absPath, mutatedContent, 'utf8');
         const res = await runTestCommandAsync(ctx.cwd, testCmd, ctx.config.mutation.timeoutMs, false);

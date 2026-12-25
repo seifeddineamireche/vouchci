@@ -137,10 +137,10 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 
 ---
 
-## The 4 Verification Pillars (23 Built-in Rules)
+## The 4 Verification Pillars (24 Built-in Rules)
 
 ### 1. AI-Slop & Structural Analysis (TypeScript AST + Multi-Language)
-- `slop/empty-catch` — Empty `catch {}` / `.catch(() => {})` (JS/TS), `except: pass` / `...` (Python), empty `if err != nil {}` (Go).
+- `slop/empty-catch` — Empty `catch {}` / `.catch(() => {})` (JS/TS), `except: pass` / `except* E: ...` (Python), empty `if err != nil {}` / `if err := f(); err != nil {}` (Go).
 - `slop/hollow-function` — Empty named functions, `throw new Error("Not implemented")`, `raise NotImplementedError`, Rust `todo!()`/`unimplemented!()`, and `TODO`-commented stub returns.
 - `slop/type-escape` — Added `as any`, `: any`, `@ts-nocheck`, `@ts-ignore`, and bare `@ts-expect-error` without justification (scanned via TS AST & comment scanner — never false-positives on Markdown or string literals).
 - `slop/lint-suppression` — Newly introduced `eslint-disable`, `biome-ignore`, `oxlint-disable`, `# noqa`, `# type: ignore`, or `//nolint`.
@@ -149,11 +149,11 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 - `security/hardcoded-secret` — AWS (`AKIA`/`ASIA`), GitHub (`gh*`/`github_pat_`), Anthropic (`sk-ant-`), OpenAI (`sk-proj-`), Google (`AIza`), Stripe (`sk_live_`), Slack, and private key blocks — with central redaction so snippets never leak real secrets.
 
 ### 2. Test Honesty & Diff-Scoped Mutation Testing
-- `test-honesty/test-skipped` — Catches `.skip`, `.fixme`, `xit`, `t.skip()`, `{ skip: true }`, `@pytest.mark.skip`, `t.Skip`, and Rust `#[ignore]`.
+- `test-honesty/test-skipped` — Catches `.skip`, `.skip.each`, `.fixme`, `xit`, `t.skip()` / `this.skip()`, `{ skip: true }`, `@pytest.mark.skip`, `pytest.skip()`, `@unittest.skip`, `t.Skip`, and Rust `#[ignore]`. A skip under a condition (`it.skipIf(isWindows)`, `@pytest.mark.skipif(...)`, `if testing.Short() { t.Skip() }`) is a `warning`, not an `error`.
 - `test-honesty/test-focused` — Catches `.only`, `fit`, `fdescribe`, and `{ only: true }`.
-- `test-honesty/empty-test` — Flags newly added `it`/`test` blocks containing zero assertions.
+- `test-honesty/empty-test` — Flags newly added `it`/`test` blocks containing zero assertions. Knows the assertions of Jest, Vitest, `node:assert`, Chai, AVA, tap, Sinon, supertest, and Cypress.
 - `test-honesty/tautological-assertion` — Catches `expect(true).toBe(true)`, `expect(x).toBe(x)` (excluding function calls like `expect(hash('a')).toBe(hash('a'))`), `assert.strictEqual(x, x)`, `assert.ok(true)`, and `assert True`.
-- `test-honesty/assertion-removed` — Flags modified or renamed test files with net assertion loss across the file.
+- `test-honesty/assertion-removed` — Flags modified or renamed test files with net assertion loss across the file, and deleted test files whose assertions did not move to another one (unless the code that they tested is deleted too).
 - `mutation/surviving-mutant`, `mutation/low-kill-rate`, `mutation/baseline-failed` — Opt-in (`--mutate`) **JS/TS** AST mutation runner scoped strictly to changed lines, mutating `===`/`!==`, `==`/`!=`, boundary shifts (`>`/`>=`, `<`/`<=`), logical ops (`&&`/`||`), and booleans. Mutates files in place with `try/finally` + signal cleanup (`SIGINT`/`SIGTERM`/`SIGBREAK`), strips CI secrets (`GITHUB_TOKEN`, `NPM_TOKEN`, etc.) from child env, kills entire child process trees on timeout, and skips cleanly if disk files don't match the analyzed ref. *(Note: runs `1 + maxMutants` sequential test invocations; runtime scales with your unit test suite speed.)*
 
 ### 3. Agent Context & MCP Token Budget Gate
@@ -162,11 +162,12 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 
 ### 4. Agent & MCP Static Security Audit
 - `security/mcp-dangerous-command` — Flags raw shell invocation (`bash`, `sh`, `powershell`, `cmd`) or destructive/remote-exec commands (`curl | sh`, `rm -rf`).
-- `security/mcp-unpinned-package` — Flags unpinned `npx`/`bunx`/`pnpx` (`@x.y.z`, or an https URL of a file such as `name-x.y.z.tgz`) and Python `uvx` (`==x.y.z`) packages.
-- `security/mcp-broad-filesystem` — Flags MCP servers granted `/`, `~`, `$HOME`, `/etc`, `/root`, `..`, or `C:\` filesystem access.
-- `security/mcp-hardcoded-secret` — Flags literal credentials committed inside MCP `env` blocks or remote HTTP `headers` (supporting `${VAR}`, `${env:VAR}`, `${input:...}`, and `%VAR%` references).
+- `security/mcp-unpinned-package` — Flags unpinned packages of `npx`, `bunx`, `pnpx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bun x` (pin with `@x.y.z`, or an https URL of a file such as `name-x.y.z.tgz`) and of Python's `uvx`, `uv tool run`, `pipx run` (pin with `==x.y.z`). A full commit hash and a local path count as pinned.
+- `security/mcp-broad-filesystem` — Flags MCP servers granted `/`, `~`, `$HOME`, `/etc`, `/root`, `..`, or `C:\` filesystem access, also as `--root=/` or as a Docker mount (`-v /:/host`).
+- `security/mcp-hardcoded-secret` — Flags literal credentials committed inside MCP `env` blocks, `args`, the server URL, or remote HTTP `headers` (supporting `${VAR}`, `${env:VAR}`, `${input:...}`, and `%VAR%` references).
 - `security/mcp-insecure-url` — Flags non-localhost remote MCP endpoints using unencrypted `http://`.
-- `security/prompt-injection` — Detects invisible Unicode control, bidi override, and Unicode Tag (`U+E0000–U+E007F`) smuggling plus prompt-hijack/exfiltration directives (without false-positiving on compound emojis).
+- `security/prompt-injection` — Detects invisible Unicode control, bidi override, and Unicode Tag (`U+E0000–U+E007F`) smuggling plus prompt-hijack/exfiltration directives (without false-positiving on compound emojis, or on the joiners and direction marks of Arabic, Hebrew, Persian, and Indic text).
+- `security/gate-weakened` — Flags a diff that makes VouchCI itself check less: new `ignore` patterns, rules turned off or lowered, a lower `failOn`, higher budgets. The config that was in force before the change decides about this rule, so the change cannot switch it off.
 
 ---
 
@@ -216,6 +217,13 @@ vouchci [check|ci|init|rules] [options]
   }
 }
 ```
+
+VouchCI uses the nearest config file from the folder that it runs in up to the root of the repository.
+
+**What it looks at:**
+- Without `--base`, your uncommitted changes, or the last commit when there are none. A new file counts once git follows it (`git add`); VouchCI names the ones that it left out.
+- A pull request is judged by the config that it brings. Review a `security/gate-weakened` finding with care, or protect `vouchci.config.json` with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+- Text files that `.gitattributes` marks as `-diff` or `binary` are checked like any other. Use `ignore` for generated files.
 
 ---
 

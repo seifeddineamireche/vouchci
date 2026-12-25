@@ -1,6 +1,17 @@
 import ts from 'typescript';
 import type { AgentBudgetSummary, DiffFile, Finding, RuleContext, TokenFileDelta } from '../types.js';
 import { normalizePosixPath } from '../config.js';
+import {
+  findBroadPaths,
+  findPackageRunner,
+  findSecretArguments,
+  findSecretUrlParameters,
+  findShell,
+  holdsLiteralSecret,
+  isPinnedPackage,
+  skipWrappers,
+  toCommandLine,
+} from './mcp-command.js';
 
 const INSTRUCTION_FILE_PATTERNS: RegExp[] = [
   /(?:^|\/)CLAUDE\.md$/i,
@@ -28,6 +39,10 @@ const MCP_CONFIG_PATTERNS: RegExp[] = [
 // Unicode Tags (U+E0000-U+E007F), and Variation Selectors Supplement (U+E0100-U+E01EF).
 const HIDDEN_UNICODE_RE = /[\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
 
+// One joiner or direction mark next to a letter of these scripts is ordinary spelling, not a hidden message.
+const SCRIPT_MARK_RE =
+  /(?<=[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Devanagari}\p{Script=Bengali}][\s\p{P}\d]?)[\u200C\u200E\u200F](?![\u200C\u200E\u200F])|(?<![\u200C\u200E\u200F])[\u200C\u200E\u200F](?=[\s\p{P}\d]?[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Devanagari}\p{Script=Bengali}])/gu;
+
 const PROMPT_INJECTION_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   {
     label: 'Instruction override phrase',
@@ -43,19 +58,6 @@ const PROMPT_INJECTION_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   },
 ];
 
-// Segment-bounded sensitive key matcher — avoids false positives on `PATH`, `DB_PATH`, `PATTERN`
-const SENSITIVE_ENV_KEY_RE =
-  /(?:^|[_-])(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|PAT|PRIVATE|AUTHORIZATION|APIKEY)(?:$|[_-])/i;
-
-const SAFE_ENV_REFERENCE_RE =
-  /^\$\{?(?:env:|input:)?[A-Za-z_][A-Za-z0-9_.:-]*\}?$|^%[A-Za-z_][A-Za-z0-9_]*%$|^<[^>]+>$|^$|^(?:changeme|placeholder|example|dummy|your[_-])/i;
-
-const BROAD_PATH_RE =
-  /^(?:\/|~|~\/|\$HOME|\$\{(?:env:)?HOME\}|%USERPROFILE%|\/Users\/?|\/home\/?|\/etc\/?|\/root\/?|\.\.|[A-Za-z]:[\\/]?)$/i;
-
-const RAW_SHELL_CMD_RE = /^(?:sh|bash|zsh|dash|fish|cmd|powershell|pwsh|wsl)(?:\.exe)?$/i;
-const RUNNER_CMD_RE = /^(?:npx|bunx|pnpx|uvx)(?:\.cmd|\.exe)?$/i;
-const SEMVER_PIN_RE = /^v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const LOCALHOST_URL_RE = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
 
 export function classifyAgentFile(filePath: string): 'instructions' | 'mcp-config' | null {
@@ -97,52 +99,6 @@ export function estimateTokens(text: string): number {
   }
 
   return tokens;
-}
-
-function extractRunnerPackageArg(baseCmd: string, args: string[]): string | undefined {
-  const isUvx = baseCmd.toLowerCase().startsWith('uvx');
-  const flagsWithValues = isUvx
-    ? new Set(['--from', '--with', '--python', '-p', '--index-url'])
-    : new Set(['-p', '--package', '-c', '--call']);
-
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (flagsWithValues.has(arg)) {
-      // For `--from pkg` / `-p pkg`, the next value IS the package specifier
-      if ((arg === '--from' || arg === '-p' || arg === '--package') && args[i + 1]) {
-        return args[i + 1];
-      }
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith('-')) continue;
-    return arg;
-  }
-  return undefined;
-}
-
-function isPinnedPackageArg(baseCmd: string, arg: string): boolean {
-  const isUvx = baseCmd.toLowerCase().startsWith('uvx');
-  if (isUvx) {
-    const eqIdx = arg.indexOf('==');
-    if (eqIdx === -1) return false;
-    return SEMVER_PIN_RE.test(arg.slice(eqIdx + 2).trim());
-  }
-
-  // A package file on the web, such as one of a GitHub release: its name must hold the exact version.
-  if (/^https?:/i.test(arg)) {
-    const fileName = arg.split('/').pop() ?? '';
-    return /^https:/i.test(arg) && /\.(?:tgz|tar\.gz)$/i.test(fileName) && /(?:^|[-_@])v?\d+\.\d+\.\d+/.test(fileName);
-  }
-
-  if (arg.startsWith('@')) {
-    const secondAt = arg.indexOf('@', 1);
-    if (secondAt === -1) return false;
-    return SEMVER_PIN_RE.test(arg.slice(secondAt + 1).trim());
-  }
-  const atIdx = arg.indexOf('@');
-  if (atIdx === -1) return false;
-  return SEMVER_PIN_RE.test(arg.slice(atIdx + 1).trim());
 }
 
 function findServerLineMap(jsonSf: ts.JsonSourceFile): Map<string, number> {
@@ -194,12 +150,11 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
 
   const serverLines = findServerLineMap(jsonSf);
   const root = parsed as Record<string, unknown>;
-  const serverMap = (root['mcpServers'] ?? root['servers']) as Record<string, unknown> | undefined;
-  if (!serverMap || typeof serverMap !== 'object' || Array.isArray(serverMap)) {
-    return findings;
-  }
+  const servers = [root['mcpServers'], root['servers']].flatMap((map) =>
+    map && typeof map === 'object' && !Array.isArray(map) ? Object.entries(map as Record<string, unknown>) : [],
+  );
 
-  for (const [serverName, rawDef] of Object.entries(serverMap)) {
+  for (const [serverName, rawDef] of servers) {
     if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) continue;
     const def = rawDef as Record<string, unknown>;
     const srvLine = serverLines.get(serverName) ?? 1;
@@ -222,17 +177,18 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
             ? def['httpUrl'].trim()
             : '';
 
-    const baseCmd = command.split(/[\\/]/).pop() ?? command;
+    const line = skipWrappers(toCommandLine(command, args));
 
     // 1. Raw shell execution inside MCP config
-    if (baseCmd && RAW_SHELL_CMD_RE.test(baseCmd)) {
+    const shell = findShell(line);
+    if (shell) {
       findings.push({
         ruleId: 'security/mcp-dangerous-command',
         pillar: 'security',
         severity: 'error',
         file: filePath,
         line: srvLine,
-        message: `MCP server \`${serverName}\` invokes raw shell \`${baseCmd}\` directly.`,
+        message: `MCP server \`${serverName}\` invokes raw shell \`${shell}\` directly.`,
         suggestion: 'Invoke a pinned MCP binary directly instead of spawning a shell interpreter.',
       });
     }
@@ -255,81 +211,69 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
     }
 
     // 2. Unpinned npx/uvx/bunx package execution (supply-chain risk)
-    if (baseCmd && RUNNER_CMD_RE.test(baseCmd)) {
-      const pkgArg = extractRunnerPackageArg(baseCmd, args);
-      if (pkgArg && !isPinnedPackageArg(baseCmd, pkgArg)) {
-        const isUvx = baseCmd.toLowerCase().startsWith('uvx');
-        const cleaned = pkgArg.replace(/@(?:latest|next|canary|alpha|beta|main|\*)$/, '');
-        const example = isUvx ? `${cleaned.split(/[=<>!~]/)[0]}==1.2.3` : `${cleaned}@1.2.3`;
-        findings.push({
-          ruleId: 'security/mcp-unpinned-package',
-          pillar: 'security',
-          severity: 'warning',
-          file: filePath,
-          line: srvLine,
-          message: `MCP server \`${serverName}\` executes unpinned package \`${pkgArg}\` via \`${baseCmd}\`.`,
-          suggestion: /^https?:/i.test(pkgArg)
-            ? 'Use an https URL of a package file with the exact version in its name (e.g. `name-1.2.3.tgz`) to prevent silent supply-chain updates.'
-            : `Pin an exact semver version (e.g. \`${example}\`) to prevent silent supply-chain updates.`,
-        });
-      }
+    const runner = findPackageRunner(line);
+    const pkg = runner?.packageSpec;
+    if (runner && pkg && !isPinnedPackage(runner, pkg)) {
+      const cleaned = pkg.replace(/(.)@[^@/]*$/, '$1');
+      const example = runner.ecosystem === 'python' ? `${cleaned.split(/[=<>!~]/)[0]}==1.2.3` : `${cleaned}@1.2.3`;
+      findings.push({
+        ruleId: 'security/mcp-unpinned-package',
+        pillar: 'security',
+        severity: 'warning',
+        file: filePath,
+        line: srvLine,
+        message: `MCP server \`${serverName}\` executes unpinned package \`${pkg}\` via \`${runner.label}\`.`,
+        suggestion: /^https?:/i.test(pkg)
+          ? 'Use an https URL of a package file with the exact version in its name (e.g. `name-1.2.3.tgz`) to prevent silent supply-chain updates.'
+          : /^(?:git\+|github:|git:)/i.test(pkg)
+            ? 'Add the full commit hash (`@<sha>` for uvx, `#<sha>` for npx) to prevent silent supply-chain updates.'
+            : `Pin an exact version (e.g. \`${example}\`) to prevent silent supply-chain updates.`,
+      });
     }
 
     // 3. Overly broad filesystem paths
-    for (const arg of args) {
-      if (BROAD_PATH_RE.test(arg.trim())) {
-        findings.push({
-          ruleId: 'security/mcp-broad-filesystem',
-          pillar: 'security',
-          severity: 'error',
-          file: filePath,
-          line: srvLine,
-          message: `MCP server \`${serverName}\` grants overly broad filesystem access to \`${arg}\`.`,
-          suggestion: 'Restrict MCP filesystem roots strictly to the project directory.',
-        });
-      }
+    for (const arg of findBroadPaths(line)) {
+      findings.push({
+        ruleId: 'security/mcp-broad-filesystem',
+        pillar: 'security',
+        severity: 'error',
+        file: filePath,
+        line: srvLine,
+        message: `MCP server \`${serverName}\` grants overly broad filesystem access to \`${arg}\`.`,
+        suggestion: 'Restrict MCP filesystem roots strictly to the project directory.',
+      });
     }
 
-    // 4. Hardcoded secrets inside env or remote HTTP headers
-    for (const [envKey, envVal] of Object.entries(env)) {
-      if (typeof envVal !== 'string') continue;
-      const trimmedVal = envVal.trim();
-      if (SENSITIVE_ENV_KEY_RE.test(envKey) && trimmedVal.length >= 8 && !SAFE_ENV_REFERENCE_RE.test(trimmedVal)) {
-        findings.push({
-          ruleId: 'security/mcp-hardcoded-secret',
-          pillar: 'security',
-          severity: 'error',
-          file: filePath,
-          line: srvLine,
-          message: `MCP server \`${serverName}\` appears to hardcode secret \`${envKey}\` in \`env\`.`,
-          suggestion: `Reference an environment variable (e.g. \`\${${envKey}}\`) instead of committing literal credentials.`,
-        });
-      }
-    }
-
-    for (const [hdrKey, hdrVal] of Object.entries(headers)) {
-      if (typeof hdrVal !== 'string') continue;
-      const trimmedVal = hdrVal.trim();
-      const strippedBearer = trimmedVal.replace(/^Bearer\s+/i, '').trim();
-      if (
-        SENSITIVE_ENV_KEY_RE.test(hdrKey) &&
-        strippedBearer.length >= 8 &&
-        !SAFE_ENV_REFERENCE_RE.test(strippedBearer)
-      ) {
-        findings.push({
-          ruleId: 'security/mcp-hardcoded-secret',
-          pillar: 'security',
-          severity: 'error',
-          file: filePath,
-          line: srvLine,
-          message: `MCP server \`${serverName}\` appears to hardcode credential in HTTP header \`${hdrKey}\`.`,
-          suggestion: 'Inject credentials from environment variables or an OAuth token broker instead of committing literals.',
-        });
-      }
+    // 4. Hardcoded secrets in env, arguments, remote HTTP headers or the URL
+    const secrets = [
+      ...Object.entries(env)
+        .filter(([key, value]) => typeof value === 'string' && holdsLiteralSecret(key, value))
+        .map(([key]) => ({ where: `secret \`${key}\` in \`env\``, key })),
+      ...findSecretArguments(line).map((key) => ({ where: `the value of \`${key}\` in \`args\``, key })),
+      ...Object.entries(headers)
+        .filter(([key, value]) => typeof value === 'string' && holdsLiteralSecret(key, value))
+        .map(([key]) => ({ where: `credential in HTTP header \`${key}\``, key })),
+      ...findSecretUrlParameters(remoteUrl).map((key) => ({ where: `the value of \`${key}\` in its URL`, key })),
+    ];
+    for (const { where, key } of secrets) {
+      const variable = key
+        .replace(/^-+/, '')
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .replace(/-/g, '_')
+        .toUpperCase();
+      findings.push({
+        ruleId: 'security/mcp-hardcoded-secret',
+        pillar: 'security',
+        severity: 'error',
+        file: filePath,
+        line: srvLine,
+        message: `MCP server \`${serverName}\` appears to hardcode ${where}.`,
+        suggestion: `Reference an environment variable (e.g. \`\${${variable}}\`) instead of committing literal credentials.`,
+      });
     }
 
     // 5. Remote MCP server using unencrypted non-localhost HTTP
-    if (remoteUrl.startsWith('http://') && !LOCALHOST_URL_RE.test(remoteUrl)) {
+    if (/^http:\/\//i.test(remoteUrl) && !LOCALHOST_URL_RE.test(remoteUrl)) {
       findings.push({
         ruleId: 'security/mcp-insecure-url',
         pillar: 'security',
@@ -352,7 +296,7 @@ function auditAddedLinesForPromptInjection(file: DiffFile, checkDirectives: bool
     for (const added of hunk.addedLines) {
       const checkStr = added.lineNumber === 1 ? added.content.replace(/^\uFEFF/, '') : added.content;
 
-      if (HIDDEN_UNICODE_RE.test(checkStr)) {
+      if (HIDDEN_UNICODE_RE.test(checkStr.replace(SCRIPT_MARK_RE, ''))) {
         findings.push({
           ruleId: 'security/prompt-injection',
           pillar: 'security',

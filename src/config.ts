@@ -33,7 +33,7 @@ export const DEFAULT_CONFIG: VouchConfig = {
   plugins: [],
 };
 
-const CONFIG_FILENAMES = ['vouchci.config.json', '.vouchcirc.json', '.vouchci.json'];
+export const CONFIG_FILENAMES = ['vouchci.config.json', '.vouchcirc.json', '.vouchci.json'];
 
 function isValidFailOn(value: unknown): value is FailOn {
   return value === 'error' || value === 'warning' || value === 'never';
@@ -55,6 +55,54 @@ export interface LoadedConfigResult {
   testCommandFromRepoConfig: boolean;
 }
 
+function parseConfigText(name: string, raw: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid JSON in ${name}: ${msg}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid configuration in ${name}: root value must be a JSON object.`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function cloneDefaults(): VouchConfig {
+  return {
+    ignore: [...DEFAULT_CONFIG.ignore],
+    failOn: DEFAULT_CONFIG.failOn,
+    rules: { ...DEFAULT_CONFIG.rules },
+    budget: { ...DEFAULT_CONFIG.budget },
+    mutation: { ...DEFAULT_CONFIG.mutation },
+    plugins: [],
+  };
+}
+
+/** The settings that the first config file with a text gives; `texts` are in the order of `CONFIG_FILENAMES`. */
+export function resolveRepoConfig(texts: Array<string | null>): VouchConfig {
+  const config = cloneDefaults();
+  const index = texts.findIndex((text) => text !== null);
+  if (index !== -1) {
+    applyPartialConfig(config, parseConfigText(CONFIG_FILENAMES[index]!, texts[index]!), [], true);
+  }
+  return config;
+}
+
+/**
+ * The nearest folder with a config file, from `folder` up to the root of the repository.
+ * Both `folder` and the result are relative to the root, and `''` is the root itself.
+ */
+export function findConfigFolder(repoRoot: string, folder: string): string {
+  const parts = folder.split('/').filter(Boolean);
+  for (; parts.length > 0; parts.pop()) {
+    const dir = resolve(repoRoot, ...parts);
+    if (CONFIG_FILENAMES.some((name) => existsSync(resolve(dir, name)))) break;
+  }
+  return parts.join('/');
+}
+
 export function loadConfigDetailed(
   cwd: string,
   overrides?: Partial<VouchConfig>,
@@ -65,30 +113,12 @@ export function loadConfigDetailed(
   for (const name of CONFIG_FILENAMES) {
     const fullPath = resolve(cwd, name);
     if (existsSync(fullPath)) {
-      const raw = readFileSync(fullPath, 'utf8');
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`Invalid JSON in ${name}: ${msg}`);
-      }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error(`Invalid configuration in ${name}: root value must be a JSON object.`);
-      }
-      fileConfig = parsed as Record<string, unknown>;
+      fileConfig = parseConfigText(name, readFileSync(fullPath, 'utf8'));
       break;
     }
   }
 
-  const merged: VouchConfig = {
-    ignore: [...DEFAULT_CONFIG.ignore],
-    failOn: DEFAULT_CONFIG.failOn,
-    rules: { ...DEFAULT_CONFIG.rules },
-    budget: { ...DEFAULT_CONFIG.budget },
-    mutation: { ...DEFAULT_CONFIG.mutation },
-    plugins: [],
-  };
+  const merged = cloneDefaults();
 
   applyPartialConfig(merged, fileConfig, warnings, true);
   const testCommandFromRepoConfig = typeof merged.mutation.testCommand === 'string';

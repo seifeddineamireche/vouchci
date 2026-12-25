@@ -2,11 +2,20 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AnalyzeOptions, Finding, RuleContext, RuleMeta, Verdict, VouchReport } from './types.js';
-import { isIgnored, loadConfigDetailed } from './config.js';
-import { parseUnifiedDiff, readFileAtGitRef, resolveGitDiff } from './git/diff.js';
+import { findConfigFolder, isIgnored, loadConfigDetailed } from './config.js';
+import {
+  listUntrackedFiles,
+  locateInRepo,
+  parseUnifiedDiff,
+  readFileAtGitRef,
+  readFilesAtGitRef,
+  resolveGitDiff,
+  revealHiddenTextFiles,
+} from './git/diff.js';
 import { analyzeSlop } from './analyzers/slop.js';
 import { analyzeTestHonesty } from './analyzers/test-honesty.js';
-import { analyzeAgentBudget } from './analyzers/agent-budget.js';
+import { analyzeAgentBudget, classifyAgentFile } from './analyzers/agent-budget.js';
+import { analyzeGateConfig } from './analyzers/gate-config.js';
 import { runDiffScopedMutationTesting } from './analyzers/mutation.js';
 import { redactSecrets } from './security/redact.js';
 
@@ -35,7 +44,7 @@ export const BUILTIN_RULES: RuleMeta[] = [
   { id: 'test-honesty/test-focused', pillar: 'test-honesty', description: 'Detects focused tests (`.only`, `fit`, `fdescribe`) that disable sibling tests.' },
   { id: 'test-honesty/empty-test', pillar: 'test-honesty', description: 'Detects newly added test blocks with zero assertions.' },
   { id: 'test-honesty/tautological-assertion', pillar: 'test-honesty', description: 'Detects always-true assertions like `expect(true).toBe(true)`, `assert.ok(true)`, or `assert True`.' },
-  { id: 'test-honesty/assertion-removed', pillar: 'test-honesty', description: 'Detects modified or renamed test files that drop net assertions without replacement.' },
+  { id: 'test-honesty/assertion-removed', pillar: 'test-honesty', description: 'Detects modified, renamed, or deleted test files that drop net assertions without replacement.' },
   { id: 'agent-budget/token-bloat', pillar: 'agent-budget', description: 'Flags excessive token growth in CLAUDE.md, AGENTS.md, rules, skills, and MCP configs.' },
   { id: 'agent-budget/mcp-invalid-json', pillar: 'agent-budget', description: 'Flags malformed JSON/JSONC in MCP configuration files.' },
   { id: 'security/mcp-dangerous-command', pillar: 'security', description: 'Flags MCP servers invoking raw shells or destructive/remote-exec commands.' },
@@ -43,6 +52,7 @@ export const BUILTIN_RULES: RuleMeta[] = [
   { id: 'security/mcp-broad-filesystem', pillar: 'security', description: 'Flags MCP servers granted root, home, or system directory filesystem access.' },
   { id: 'security/mcp-hardcoded-secret', pillar: 'security', description: 'Flags hardcoded credentials inside MCP `env` blocks or HTTP headers.' },
   { id: 'security/mcp-insecure-url', pillar: 'security', description: 'Flags non-localhost remote MCP endpoints using unencrypted `http://`.' },
+  { id: 'security/gate-weakened', pillar: 'security', description: 'Flags changes to the VouchCI config that make it check less (new ignore patterns, rules off, lower `failOn`).' },
   { id: 'security/prompt-injection', pillar: 'security', description: 'Detects hidden Unicode control/bidi/Tag chars and prompt-injection directives in agent files.' },
   { id: 'mutation/surviving-mutant', pillar: 'mutation', description: 'Flags mutated expressions in changed JS/TS lines that failed to break unit tests.' },
   { id: 'mutation/low-kill-rate', pillar: 'mutation', description: 'Fails when diff-scoped mutation kill rate falls below configured minimum.' },
@@ -90,10 +100,35 @@ function computeVerdict(findings: Finding[], failOn: 'error' | 'warning' | 'neve
   return 'pass';
 }
 
+function nameFiles(paths: string[]): string {
+  const shown = paths.slice(0, 5).join(', ');
+  return paths.length > 5 ? `${shown} and ${paths.length - 5} more` : shown;
+}
+
+/** Tells whether a file is of a kind that the rules read. */
+function isCheckedFile(path: string): boolean {
+  return /\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(path) || classifyAgentFile(path) !== null;
+}
+
+function warnAboutUntrackedFiles(repoRoot: string, ignore: string[]): void {
+  const untracked = listUntrackedFiles(repoRoot).filter(
+    (p) => isCheckedFile(p) && !isIgnored(p, ignore),
+  );
+  if (untracked.length > 0) {
+    console.error(
+      `VouchCI warning: git does not follow ${nameFiles(untracked)} yet, so ${untracked.length === 1 ? 'it was' : 'they were'} not checked. Run \`git add\` first.`,
+    );
+  }
+}
+
 export async function analyze(options: AnalyzeOptions = {}): Promise<VouchReport> {
   const startTime = Date.now();
   const cwd = options.cwd ?? process.cwd();
-  const loaded = loadConfigDetailed(cwd, options.config);
+  // Git names files from the root of the repository, whatever folder VouchCI runs in
+  const place = locateInRepo(cwd);
+  const repoRoot = place?.root ?? cwd;
+  const configFolder = findConfigFolder(repoRoot, place?.folder ?? '');
+  const loaded = loadConfigDetailed(resolve(repoRoot, configFolder), options.config);
   const config = loaded.config;
 
   for (const warn of loaded.warnings) {
@@ -117,6 +152,7 @@ export async function analyze(options: AnalyzeOptions = {}): Promise<VouchReport
   let baseRef: string;
   let headRef: string;
   let resolvedBaseRef: string;
+  let range: string[] | null = null;
 
   if (options.rawDiff !== undefined) {
     rawDiff = options.rawDiff;
@@ -125,7 +161,7 @@ export async function analyze(options: AnalyzeOptions = {}): Promise<VouchReport
     resolvedBaseRef = baseRef;
   } else {
     const resolved = resolveGitDiff({
-      cwd,
+      cwd: repoRoot,
       base: options.base,
       head: options.head,
       staged: options.staged,
@@ -134,33 +170,52 @@ export async function analyze(options: AnalyzeOptions = {}): Promise<VouchReport
     baseRef = resolved.baseRef;
     headRef = resolved.headRef;
     resolvedBaseRef = resolved.resolvedBaseRef;
+    range = resolved.range;
   }
-
-  const allDiffFiles = parseUnifiedDiff(rawDiff);
-  const files = allDiffFiles.filter((f) => !isIgnored(f.path, config.ignore));
-
-  const linesAdded = files.reduce((acc, f) => acc + f.addedLineNumbers.size, 0);
-  const linesRemoved = files.reduce((acc, f) => acc + f.removedLineNumbers.size, 0);
 
   const headCache = new Map<string, string | null>();
   const baseCache = new Map<string, string | null>();
 
   const readHeadFile = (filePath: string): string | null => {
     if (!headCache.has(filePath)) {
-      headCache.set(filePath, readFileAtGitRef(cwd, headRef, filePath));
+      headCache.set(filePath, readFileAtGitRef(repoRoot, headRef, filePath));
     }
     return headCache.get(filePath) ?? null;
   };
 
   const readBaseFile = (filePath: string): string | null => {
     if (!baseCache.has(filePath)) {
-      baseCache.set(filePath, readFileAtGitRef(cwd, resolvedBaseRef, filePath));
+      baseCache.set(filePath, readFileAtGitRef(repoRoot, resolvedBaseRef, filePath));
     }
     return baseCache.get(filePath) ?? null;
   };
 
+  let allDiffFiles = parseUnifiedDiff(rawDiff);
+  if (range !== null) {
+    allDiffFiles = revealHiddenTextFiles(repoRoot, range, allDiffFiles, (f) =>
+      isIgnored(f.path, config.ignore)
+        ? null
+        : f.status === 'deleted'
+          ? readBaseFile(f.path)
+          : readHeadFile(f.path),
+    );
+  }
+  const files = allDiffFiles.filter((f) => !isIgnored(f.path, config.ignore));
+
+  const toRead = files.filter((f) => f.status !== 'deleted' && !f.isBinary && isCheckedFile(f.path)).map((f) => f.path);
+  for (const [path, content] of readFilesAtGitRef(repoRoot, headRef, toRead)) headCache.set(path, content);
+
+  const linesAdded = files.reduce((acc, f) => acc + f.addedLineNumbers.size, 0);
+  const linesRemoved = files.reduce((acc, f) => acc + f.removedLineNumbers.size, 0);
+
+  const comparesRefs = options.base !== undefined || options.head !== undefined || Boolean(process.env['GITHUB_BASE_REF']);
+  if (range !== null && !comparesRefs && !options.staged) {
+    warnAboutUntrackedFiles(repoRoot, config.ignore);
+  }
+
   const ctx: RuleContext = {
     cwd,
+    repoRoot,
     files,
     config,
     readHeadFile,
@@ -199,7 +254,21 @@ export async function analyze(options: AnalyzeOptions = {}): Promise<VouchReport
     }
   }
 
-  const findings = sanitizeFindings(applyRuleOverrides(rawFindings, config.rules));
+  const unread = files.filter(
+    (f) => f.status !== 'deleted' && !f.isBinary && headCache.has(f.path) && headCache.get(f.path) === null,
+  );
+  if (unread.length > 0) {
+    console.error(
+      `VouchCI warning: could not read ${nameFiles(unread.map((f) => f.path))} at "${headRef}", so only the lines of the diff were checked there.`,
+    );
+  }
+
+  const overridden = applyRuleOverrides(rawFindings, config.rules);
+  // Added after the overrides, because these findings are about them
+  overridden.push(
+    ...analyzeGateConfig(allDiffFiles, configFolder, readBaseFile, readHeadFile),
+  );
+  const findings = sanitizeFindings(overridden);
 
   // Populate accurate per-file securityIssues count AFTER applying rule overrides
   for (const delta of budgetResult.summary.files) {

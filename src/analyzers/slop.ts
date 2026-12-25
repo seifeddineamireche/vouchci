@@ -1,14 +1,20 @@
 import ts from 'typescript';
 import type { DiffFile, Finding, RuleContext } from '../types.js';
 import { findHardcodedSecrets } from '../security/redact.js';
+import {
+  collectComments,
+  createLineLookup,
+  forEachNode,
+  getScriptKind,
+  TEST_FILE_PATTERN,
+  type SourceComment,
+} from './source.js';
 
 const JS_TS_EXT = /\.(?:[cm]?[jt]sx?)$/i;
 const TS_ONLY_EXT = /\.(?:[cm]?ts|tsx)$/i;
 const PYTHON_EXT = /\.py$/i;
 const GO_EXT = /\.go$/i;
 const RUST_EXT = /\.rs$/i;
-const TEST_FILE_PATTERN =
-  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:^|\/)(?:test|spec)\.[cm]?[jt]sx?$|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:_test\.go$)|(?:test_[^/]+\.py$)|(?:_test\.py$)/i;
 const CLI_OR_SCRIPT_PATTERN = /(?:^|\/)(?:cli|bin|scripts?|examples?)\/|(?:^|\/)cli\.[cm]?[jt]s$/i;
 
 const INTENTIONAL_IGNORE_RE =
@@ -17,16 +23,15 @@ const INTENTIONAL_IGNORE_RE =
 const STUB_THROW_RE =
   /^\s*(?:not[\s_-]+implemented|unimplemented|todo\b|fixme\b|stub\b)/i;
 
-function getScriptKind(filePath: string): ts.ScriptKind {
-  if (/\.tsx$/i.test(filePath)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/i.test(filePath)) return ts.ScriptKind.JSX;
-  if (/\.[cm]?js$/i.test(filePath)) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
-}
+// A directive counts only where the tool reads it: at the start of a comment, or of a line in it.
+const LINT_DIRECTIVE_RE =
+  /(?:^|\n)[ \t/*]*(?:eslint-disable(?:-next-line|-line)?|biome-ignore(?:-all|-start)?|oxlint-disable(?:-next-line|-line)?)(?![\w-])/;
+const TS_DIRECTIVE_RE = /(?:^|\n)[ \t/*]*@ts-(nocheck|ignore|expect-error)(?![\w-])([\s\S]*)/;
 
-function getLineNumber(sourceFile: ts.SourceFile, pos: number): number {
-  return sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
-}
+// The error may have any name (`err`, `closeErr`, `e`), and may be set in the same `if`.
+const GO_ERR_CHECK = String.raw`\bif\s+(?:[^{};]*;\s*)?(?:\w*[eE]rr\w*|e)\s*!=\s*nil\s*\{\s*`;
+const GO_EMPTY_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}\}`);
+const GO_OPEN_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}$`);
 
 function hasAddedLineInRange(addedLines: Set<number>, startLine: number, endLine: number): boolean {
   for (let l = startLine; l <= endLine; l++) {
@@ -35,17 +40,13 @@ function hasAddedLineInRange(addedLines: Set<number>, startLine: number, endLine
   return false;
 }
 
-function extractCommentsInText(text: string): string {
-  const comments: string[] = [];
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
-      comments.push(scanner.getTokenText());
-    }
-    token = scanner.scan();
-  }
-  return comments.join('\n');
+function commentsInside(comments: SourceComment[], node: ts.Node, sf: ts.SourceFile): string {
+  const start = node.getStart(sf);
+  const end = node.getEnd();
+  return comments
+    .filter((c) => c.start >= start && c.end <= end)
+    .map((c) => c.text)
+    .join('\n');
 }
 
 function getFunctionName(node: ts.FunctionLikeDeclaration): string | null {
@@ -84,78 +85,76 @@ function isEffectivelyEmptyBlock(block: ts.Block): boolean {
   return block.statements.every((s) => ts.isEmptyStatement(s));
 }
 
-function scanJsTsComments(file: DiffFile, content: string, sourceLines: string[]): Finding[] {
+function scanJsTsComments(
+  file: DiffFile,
+  comments: SourceComment[],
+  lineOf: (pos: number) => number,
+  sourceLines: string[],
+): Finding[] {
   const findings: Finding[] = [];
-  if (TEST_FILE_PATTERN.test(file.path)) return findings;
-
-  const sf = ts.createSourceFile(file.path, content, ts.ScriptTarget.Latest, false, getScriptKind(file.path));
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, content);
   const isTs = TS_ONLY_EXT.test(file.path);
 
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
-      const startPos = scanner.getTokenPos();
-      const line = sf.getLineAndCharacterOfPosition(startPos).line + 1;
-      if (file.addedLineNumbers.has(line)) {
-        const raw = scanner.getTokenText();
-        const snippet = (sourceLines[line - 1] ?? '').trim();
+  for (const comment of comments) {
+    const report = (
+      ruleId: string,
+      severity: Finding['severity'],
+      match: RegExpExecArray,
+      message: string,
+      suggestion: string,
+    ): void => {
+      // The directive may stand on a later line of a block comment.
+      const directiveOffset = match.index + match[0].search(/[@\w]/);
+      const line = lineOf(comment.start + directiveOffset);
+      if (!file.addedLineNumbers.has(line)) return;
+      findings.push({
+        ruleId,
+        pillar: 'slop',
+        severity,
+        file: file.path,
+        line,
+        message,
+        suggestion,
+        snippet: (sourceLines[line - 1] ?? '').trim(),
+      });
+    };
 
-        if (isTs) {
-          if (/@ts-nocheck\b/.test(raw)) {
-            findings.push({
-              ruleId: 'slop/type-escape',
-              pillar: 'slop',
-              severity: 'error',
-              file: file.path,
-              line,
-              message: '`@ts-nocheck` disables type checking for the entire file.',
-              suggestion: 'Remove `@ts-nocheck` and fix underlying type errors.',
-              snippet,
-            });
-          } else if (/@ts-ignore\b/.test(raw)) {
-            findings.push({
-              ruleId: 'slop/type-escape',
-              pillar: 'slop',
-              severity: 'warning',
-              file: file.path,
-              line,
-              message: '`@ts-ignore` hides TypeScript errors silently.',
-              suggestion: 'Fix the type issue or use `@ts-expect-error` with an explanation.',
-              snippet,
-            });
-          } else {
-            const expectErr = /@ts-expect-error([\s\S]*?)(?:\*\/|$)/.exec(raw);
-            if (expectErr && (expectErr[1] ?? '').trim().length < 8) {
-              findings.push({
-                ruleId: 'slop/type-escape',
-                pillar: 'slop',
-                severity: 'warning',
-                file: file.path,
-                line,
-                message: '`@ts-expect-error` added without a clear explanation.',
-                suggestion: 'Document why the suppression is required (at least a brief justification).',
-                snippet,
-              });
-            }
-          }
-        }
-
-        if (/\b(?:eslint-disable(?:-next-line|-line)?|biome-ignore|oxlint-disable)\b/.test(raw)) {
-          findings.push({
-            ruleId: 'slop/lint-suppression',
-            pillar: 'slop',
-            severity: 'warning',
-            file: file.path,
-            line,
-            message: 'Linter suppression directive added in diff.',
-            suggestion: 'Fix the underlying lint rule rather than suppressing it.',
-            snippet,
-          });
-        }
-      }
+    const tsDirective = isTs ? TS_DIRECTIVE_RE.exec(comment.text) : null;
+    if (tsDirective?.[1] === 'nocheck') {
+      report(
+        'slop/type-escape',
+        'error',
+        tsDirective,
+        '`@ts-nocheck` disables type checking for the entire file.',
+        'Remove `@ts-nocheck` and fix underlying type errors.',
+      );
+    } else if (tsDirective?.[1] === 'ignore') {
+      report(
+        'slop/type-escape',
+        'warning',
+        tsDirective,
+        '`@ts-ignore` hides TypeScript errors silently.',
+        'Fix the type issue or use `@ts-expect-error` with an explanation.',
+      );
+    } else if (tsDirective && (tsDirective[2] ?? '').replace(/\*\/$/, '').trim().length < 8) {
+      report(
+        'slop/type-escape',
+        'warning',
+        tsDirective,
+        '`@ts-expect-error` added without a clear explanation.',
+        'Document why the suppression is required (at least a brief justification).',
+      );
     }
-    token = scanner.scan();
+
+    const lintDirective = LINT_DIRECTIVE_RE.exec(comment.text);
+    if (lintDirective) {
+      report(
+        'slop/lint-suppression',
+        'warning',
+        lintDirective,
+        'Linter suppression directive added in diff.',
+        'Fix the underlying lint rule rather than suppressing it.',
+      );
+    }
   }
 
   return findings;
@@ -168,12 +167,14 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
   const isTestFile = TEST_FILE_PATTERN.test(file.path);
   const isCliFile = CLI_OR_SCRIPT_PATTERN.test(file.path);
   const getSnippet = (line: number): string => (sourceLines[line - 1] ?? '').trim();
+  const lineOf = createLineLookup(content);
+  const comments = isTestFile ? [] : collectComments(sourceFile);
 
-  findings.push(...scanJsTsComments(file, content, sourceLines));
+  findings.push(...scanJsTsComments(file, comments, lineOf, sourceLines));
 
-  function visit(node: ts.Node): void {
-    const startLine = getLineNumber(sourceFile, node.getStart(sourceFile));
-    const endLine = getLineNumber(sourceFile, node.getEnd());
+  forEachNode(sourceFile, (node) => {
+    const startLine = lineOf(node.getStart(sourceFile));
+    const endLine = lineOf(node.getEnd());
     const startAdded = file.addedLineNumbers.has(startLine);
     const rangeAdded = hasAddedLineInRange(file.addedLineNumbers, startLine, endLine);
 
@@ -242,8 +243,7 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
       const fnName = getFunctionName(node);
 
       if (body && ts.isBlock(body)) {
-        const rawBody = content.slice(body.getStart(sourceFile), body.getEnd());
-        const bodyComments = extractCommentsInText(rawBody);
+        const bodyComments = commentsInside(comments, body, sourceFile);
         const nonEmptyStmts = body.statements.filter((s) => !ts.isEmptyStatement(s));
 
         if (nonEmptyStmts.length === 0 && fnName) {
@@ -262,7 +262,7 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
           }
         } else if (nonEmptyStmts.length === 1) {
           const onlyStmt = nonEmptyStmts[0]!;
-          const stmtLine = getLineNumber(sourceFile, onlyStmt.getStart(sourceFile));
+          const stmtLine = lineOf(onlyStmt.getStart(sourceFile));
           if (isNotImplementedThrow(onlyStmt, sourceFile)) {
             findings.push({
               ruleId: 'slop/hollow-function',
@@ -352,11 +352,8 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
         snippet: getSnippet(startLine),
       });
     }
+  });
 
-    ts.forEachChild(node, visit);
-  }
-
-  visit(sourceFile);
   return findings;
 }
 
@@ -367,7 +364,8 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
   const isGo = GO_EXT.test(file.path);
   const isRust = RUST_EXT.test(file.path);
 
-  const pyExceptHeaderRe = /^except(?:\s+(?:\([^)]+\)|[\w.]+)(?:\s+as\s+\w+)?)?\s*:/;
+  // `except:`, `except A as e:`, `except (A, B):`, `except* A:` and, since Python 3.14, `except A, B:`
+  const pyExceptHeaderRe = /^except(?:\s*\*)?\s*(?:\([^)]*\)|[\w.]+(?:\s*,\s*[\w.]+)*)?(?:\s+as\s+\w+)?\s*:/;
 
   for (const hunk of file.hunks) {
     for (let idx = 0; idx < hunk.addedLines.length; idx++) {
@@ -456,7 +454,7 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
 
       // Go-specific slop checks
       if (isGo && !isTestFile) {
-        if (/if\s+err\s*!=\s*nil\s*\{\s*\}/.test(trimmed)) {
+        if (GO_EMPTY_ERR_RE.test(trimmed)) {
           findings.push({
             ruleId: 'slop/empty-catch',
             pillar: 'slop',
@@ -467,7 +465,7 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
             suggestion: 'Return or handle `err` explicitly.',
             snippet: trimmed,
           });
-        } else if (/if\s+err\s*!=\s*nil\s*\{\s*$/.test(trimmed)) {
+        } else if (GO_OPEN_ERR_RE.test(trimmed)) {
           const next = hunk.addedLines[idx + 1];
           if (next && next.lineNumber === lineObj.lineNumber + 1 && /^\s*\}\s*$/.test(next.content)) {
             findings.push({
