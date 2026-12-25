@@ -78,7 +78,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: seifeddineamireche/vouchci@v0.1.1
+      - uses: seifeddineamireche/vouchci@v0.1.2
         with:
           sarif-file: vouchci.sarif
 ```
