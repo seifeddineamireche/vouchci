@@ -43,6 +43,7 @@
   "files": [
     "dist",
     "!dist/**/*.map",
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "action.yml",
