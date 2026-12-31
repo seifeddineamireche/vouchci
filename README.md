@@ -158,6 +158,7 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 
 ### 3. Agent Context & MCP Token Budget Gate
 - `agent-budget/token-bloat` — Tracks BPE-calibrated token deltas on `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/**`, `.github/copilot-instructions.md`, and `.mcp.json` / `.vscode/mcp.json` / `claude_desktop_config.json`.
+  Also reads the rule folders of Cline, Windsurf and Devin (`.clinerules/`, `.cline/rules/`, `.windsurf/rules/`, `.devin/rules/`), `.gemini/settings.json` and `.devin/mcp_config.json`.
 - `agent-budget/mcp-invalid-json` — Flags malformed JSON/JSONC in touched MCP configuration files.
 
 ### 4. Agent & MCP Static Security Audit

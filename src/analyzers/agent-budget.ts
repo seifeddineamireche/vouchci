@@ -22,6 +22,7 @@ const INSTRUCTION_FILE_PATTERNS: RegExp[] = [
   /(?:^|\/)\.cursorrules$/i,
   /(?:^|\/)\.windsurfrules$/i,
   /(?:^|\/)\.clinerules$/i,
+  /(?:^|\/)(?:\.clinerules|\.(?:cline|windsurf|devin)\/rules)\/.+\.md$/i,
   /(?:^|\/)\.cursor\/rules\/.+\.(?:md|mdc|txt)$/i,
   /(?:^|\/)\.github\/copilot-instructions\.md$/i,
   /(?:^|\/)\.github\/instructions\/.+\.md$/i,
@@ -33,6 +34,8 @@ const MCP_CONFIG_PATTERNS: RegExp[] = [
   /(?:^|\/)mcp\.config\.json$/i,
   /(?:^|\/)\.cursor\/mcp\.json$/i,
   /(?:^|\/)\.vscode\/mcp\.json$/i,
+  /(?:^|\/)\.gemini\/settings\.json$/i,
+  /(?:^|\/)\.devin\/mcp_config\.json$/i,
   /(?:^|\/)claude_desktop_config\.json$/i,
 ];
 

@@ -32,6 +32,13 @@ describe('analyzeAgentBudget', () => {
     assert.equal(classifyAgentFile('.cursor/rules/security.mdc'), 'instructions');
     assert.equal(classifyAgentFile('.mcp.json'), 'mcp-config');
     assert.equal(classifyAgentFile('.vscode/mcp.json'), 'mcp-config');
+    for (const path of ['.clinerules', '.clinerules/testing.md', '.cline/rules/a.md', '.windsurf/rules/a.md', 'app/.devin/rules/a.md']) {
+      assert.equal(classifyAgentFile(path), 'instructions', path);
+    }
+    assert.equal(classifyAgentFile('.gemini/settings.json'), 'mcp-config');
+    assert.equal(classifyAgentFile('.devin/mcp_config.json'), 'mcp-config');
+    assert.equal(classifyAgentFile('settings.json'), null);
+    assert.equal(classifyAgentFile('docs/rules/a.md'), null);
     assert.equal(classifyAgentFile('src/index.ts'), null);
   });
 
