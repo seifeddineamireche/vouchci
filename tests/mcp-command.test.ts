@@ -57,6 +57,15 @@ describe('MCP server definitions', () => {
     [{ command: 'uvx', args: ['--from', 'git+https://example.com/x', 'serve'] }, ['unpinned-package']],
     [{ command: 'uvx', args: ['some-mcp==1.*'] }, ['unpinned-package']],
     [{ command: 'uv', args: ['tool', 'run', 'some-mcp'] }, ['unpinned-package']],
+    [{ command: 'deno', args: ['run', '-A', 'npm:some-mcp'] }, ['unpinned-package']],
+    [{ command: 'deno', args: ['run', '-N', '--config', 'deno.json', 'jsr:@scope/some-mcp@^1.2.3', 'stdio'] }, ['unpinned-package']],
+    [{ command: 'deno', args: ['-A', 'npm:@scope/some-mcp@1'] }, ['unpinned-package']],
+    [{ command: 'deno', args: ['run', '-A', 'https://deno.land/x/some_mcp/mod.ts'] }, ['unpinned-package']],
+    [{ command: 'deno', args: ['run', '-A', 'npm:@scope/some-mcp@1.2.3'] }, []],
+    [{ command: 'deno', args: ['run', '-A', 'jsr:@scope/some-mcp@1.2.3/cli', 'stdio'] }, []],
+    [{ command: 'deno', args: ['run', '-A', 'https://deno.land/x/some_mcp@v1.2.3/mod.ts'] }, []],
+    [{ command: 'deno', args: ['run', '-A', `https://raw.githubusercontent.com/o/r/${SHA}/mod.ts`] }, []],
+    [{ command: 'deno', args: ['run', '-A', './server.ts', 'https://api.example.com/'] }, []],
     [{ command: 'node', args: ['server.js', '--root=/'] }, ['broad-filesystem']],
     [{ command: 'node', args: ['server.js', '/home/dev'] }, ['broad-filesystem']],
     [{ command: 'node', args: ['server.js', '/home/dev/project'] }, []],
@@ -90,6 +99,17 @@ describe('MCP server definitions', () => {
       assert.deepEqual(actual.sort(), [...expected].sort(), JSON.stringify(definition));
     }
     assert.ok(findings.every((f) => !f.message.includes(KEY) && !f.suggestion?.includes(KEY)));
+  });
+
+  it('says how to pin a package', () => {
+    const advice = (command: string, ...args: string[]) =>
+      audit({ '.mcp.json': JSON.stringify({ mcpServers: { a: { command, args } } }) }).map((f) => /`([^`]+)`/.exec(f.suggestion ?? '')?.[1])[0];
+    assert.equal(advice('npx', '-y', '@scope/some-mcp@latest'), '@scope/some-mcp@1.2.3');
+    assert.equal(advice('uvx', 'some-mcp>=1'), 'some-mcp==1.2.3');
+    assert.equal(advice('npx', 'https://example.com/some-mcp.tgz'), 'name-1.2.3.tgz');
+    assert.equal(advice('npx', 'github:owner/repo'), '@<sha>');
+    assert.equal(advice('deno', 'run', 'jsr:@scope/some-mcp@1/cli'), 'jsr:@scope/some-mcp@1.2.3/cli');
+    assert.equal(advice('deno', 'run', 'npm:some-mcp'), 'npm:some-mcp@1.2.3');
   });
 
   it('reads both server lists, and takes Arabic and Persian spelling marks for text', () => {

@@ -9,6 +9,7 @@ import {
   findShell,
   holdsLiteralSecret,
   isPinnedPackage,
+  pinAdvice,
   skipWrappers,
   toCommandLine,
 } from './mcp-command.js';
@@ -210,12 +211,10 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
       });
     }
 
-    // 2. Unpinned npx/uvx/bunx package execution (supply-chain risk)
+    // 2. Unpinned package execution (supply-chain risk)
     const runner = findPackageRunner(line);
     const pkg = runner?.packageSpec;
     if (runner && pkg && !isPinnedPackage(runner, pkg)) {
-      const cleaned = pkg.replace(/(.)@[^@/]*$/, '$1');
-      const example = runner.ecosystem === 'python' ? `${cleaned.split(/[=<>!~]/)[0]}==1.2.3` : `${cleaned}@1.2.3`;
       findings.push({
         ruleId: 'security/mcp-unpinned-package',
         pillar: 'security',
@@ -223,11 +222,7 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
         file: filePath,
         line: srvLine,
         message: `MCP server \`${serverName}\` executes unpinned package \`${pkg}\` via \`${runner.label}\`.`,
-        suggestion: /^https?:/i.test(pkg)
-          ? 'Use an https URL of a package file with the exact version in its name (e.g. `name-1.2.3.tgz`) to prevent silent supply-chain updates.'
-          : /^(?:git\+|github:|git:)/i.test(pkg)
-            ? 'Add the full commit hash (`@<sha>` for uvx, `#<sha>` for npx) to prevent silent supply-chain updates.'
-            : `Pin an exact version (e.g. \`${example}\`) to prevent silent supply-chain updates.`,
+        suggestion: pinAdvice(runner, pkg),
       });
     }
 

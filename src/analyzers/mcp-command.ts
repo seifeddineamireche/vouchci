@@ -24,10 +24,12 @@ const PYTHON_VALUE_FLAGS = new Set([
   '--pip-args',
 ]);
 
+const DENO_VALUE_FLAGS = new Set(['-c', '--config', '--import-map', '--lock', '--location', '--seed', '--cert', '--ext', '--preload', '--require', '-L', '--log-level']);
+
 export interface PackageRunner {
   /** How the runner is written, e.g. `npx` or `pnpm dlx`. */
   label: string;
-  ecosystem: 'npm' | 'python';
+  ecosystem: 'npm' | 'python' | 'deno';
   packageSpec: string | undefined;
 }
 
@@ -111,7 +113,38 @@ export function findPackageRunner(line: string[]): PackageRunner | null {
   if (program === 'uvx') return python('uvx', rest.slice(1), '--from');
   if (program === 'uv' && sub === 'tool' && rest[2] === 'run') return python('uv tool run', rest.slice(3), '--from');
   if (program === 'pipx' && sub === 'run') return python('pipx run', rest.slice(2), '--spec');
+  if (program === 'deno') {
+    // `deno -A npm:some-mcp` is short for `deno run`. Without a scheme it is a file of the project.
+    const spec = findPackageSpec(/^(?:run|x|serve)$/.test(sub) ? rest.slice(2) : rest.slice(1), [], DENO_VALUE_FLAGS);
+    const label = /^(?:x|serve)$/.test(sub) ? `deno ${sub}` : 'deno run';
+    if (spec && /^(?:npm|jsr|https?):/i.test(spec)) return { label, ecosystem: 'deno', packageSpec: spec };
+  }
   return null;
+}
+
+/** `jsr:@scope/name@1.2.3/cli` holds a name, a version and a file of the package. */
+function splitDenoSpec(spec: string): { name: string; version: string; file: string } {
+  const [, name = spec, version = '', file = ''] = /^(\w+:\/?(?:@[^/@]+\/)?[^/@]+)(?:@([^/]*))?(\/.*)?$/.exec(spec) ?? [];
+  return { name, version, file };
+}
+
+/** How the author of the config can name one version of the package only. */
+export function pinAdvice(runner: PackageRunner, spec: string): string {
+  const reason = 'to prevent silent supply-chain updates.';
+  if (runner.ecosystem === 'deno') {
+    if (/^https?:/i.test(spec)) return `Use an https URL with the exact version in its path (e.g. \`https://deno.land/x/name@v1.2.3/mod.ts\`) ${reason}`;
+    const { name, file } = splitDenoSpec(spec);
+    return `Pin an exact version (e.g. \`${name}@1.2.3${file}\`) ${reason}`;
+  }
+  if (/^https?:/i.test(spec)) {
+    return `Use an https URL of a package file with the exact version in its name (e.g. \`name-1.2.3.tgz\`) ${reason}`;
+  }
+  if (/^(?:git\+|github:|git:)/i.test(spec)) {
+    return `Add the full commit hash (\`@<sha>\` for uvx, \`#<sha>\` for npx) ${reason}`;
+  }
+  const name = spec.replace(/(.)@[^@/]*$/, '$1');
+  const example = runner.ecosystem === 'python' ? `${name.split(/[=<>!~]/)[0]}==1.2.3` : `${name}@1.2.3`;
+  return `Pin an exact version (e.g. \`${example}\`) ${reason}`;
 }
 
 export function isPinnedPackage(runner: PackageRunner, spec: string): boolean {
@@ -119,6 +152,14 @@ export function isPinnedPackage(runner: PackageRunner, spec: string): boolean {
   if (LOCAL_PATH_RE.test(spec)) return true;
   // A full commit hash names one version only: `git+https://...@<sha>`, `github:owner/repo#<sha>`
   if (/[@#][0-9a-f]{40}$/i.test(spec)) return true;
+
+  if (runner.ecosystem === 'deno') {
+    // Every file behind such a URL has the version in its folder: `https://deno.land/x/name@v1.2.3/mod.ts`
+    if (/^https?:/i.test(spec)) {
+      return /^https:/i.test(spec) && /[@/](?:v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?|[0-9a-f]{40})\//.test(spec);
+    }
+    return NPM_PIN_RE.test(splitDenoSpec(spec).version);
+  }
 
   // A package file on the web, such as one of a GitHub release: its name must hold the exact version.
   if (/^https?:/i.test(spec)) {
