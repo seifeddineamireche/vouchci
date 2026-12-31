@@ -221,7 +221,7 @@ function auditMcpConfig(filePath: string, content: string): Finding[] {
         severity: 'warning',
         file: filePath,
         line: srvLine,
-        message: `MCP server \`${serverName}\` executes unpinned package \`${pkg}\` via \`${runner.label}\`.`,
+        message: `MCP server \`${serverName}\` executes unpinned ${runner.ecosystem === 'docker' ? 'image' : 'package'} \`${pkg}\` via \`${runner.label}\`.`,
         suggestion: pinAdvice(runner, pkg),
       });
     }

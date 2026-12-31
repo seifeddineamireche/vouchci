@@ -72,6 +72,15 @@ describe('MCP server definitions', () => {
     [{ command: 'docker', args: ['run', '-v', '/:/host', 'image'] }, ['broad-filesystem']],
     [{ command: 'docker', args: ['run', '--mount', 'type=bind,src=/etc,dst=/x', 'image'] }, ['broad-filesystem']],
     [{ command: 'docker', args: ['run', '-v', './data:/data', '-w', '/root', 'image'] }, []],
+    [{ command: 'docker', args: ['run', '-i', '--rm', 'mcp/fetch'] }, ['unpinned-package']],
+    [{ command: 'docker', args: ['run', '-i', '--rm', '-e', 'GITHUB_TOKEN', 'ghcr.io/o/some-mcp:latest'] }, ['unpinned-package']],
+    [{ command: 'docker', args: ['container', 'run', '-ie', 'A', '--network', 'my/net', 'registry.example.com:5000/some-mcp'] }, ['unpinned-package']],
+    [{ command: 'podman', args: ['run', '-it', '--pull=always', 'mcp/fetch:1.2', '--root', 'a/b:1.2.3'] }, ['unpinned-package']],
+    [{ command: 'docker', args: ['run', '-i', '--rm', '-eA=b', '--name', 'x', 'ghcr.io/o/some-mcp:v1.2.3-alpine', 'a/b'] }, []],
+    [{ command: 'docker', args: ['run', '--rm', `mcp/fetch@sha256:${'0a'.repeat(32)}`] }, []],
+    [{ command: 'docker', args: ['run', '--rm', 'my-own-image'] }, []],
+    [{ command: 'docker', args: ['run', '--rm', 'localhost:5000/some-mcp'] }, []],
+    [{ command: 'docker', args: ['compose', 'run', 'o/r'] }, []],
     [{ url: 'HTTP://example.com/mcp' }, ['insecure-url']],
     [{ command: 'node', env: { githubToken: KEY } }, ['hardcoded-secret']],
     [{ command: 'node', env: { API_KEY: `example_${KEY}` } }, ['hardcoded-secret']],
@@ -110,6 +119,7 @@ describe('MCP server definitions', () => {
     assert.equal(advice('npx', 'github:owner/repo'), '@<sha>');
     assert.equal(advice('deno', 'run', 'jsr:@scope/some-mcp@1/cli'), 'jsr:@scope/some-mcp@1.2.3/cli');
     assert.equal(advice('deno', 'run', 'npm:some-mcp'), 'npm:some-mcp@1.2.3');
+    assert.equal(advice('docker', 'run', 'example.com:5000/o/some-mcp:latest'), 'example.com:5000/o/some-mcp:1.2.3');
   });
 
   it('reads both server lists, and takes Arabic and Persian spelling marks for text', () => {

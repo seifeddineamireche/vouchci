@@ -29,7 +29,7 @@ const DENO_VALUE_FLAGS = new Set(['-c', '--config', '--import-map', '--lock', '-
 export interface PackageRunner {
   /** How the runner is written, e.g. `npx` or `pnpm dlx`. */
   label: string;
-  ecosystem: 'npm' | 'python' | 'deno';
+  ecosystem: 'npm' | 'python' | 'deno' | 'docker';
   packageSpec: string | undefined;
 }
 
@@ -83,6 +83,24 @@ function findPackageSpec(args: string[], packageFlags: string[], valueFlags: Set
   return undefined;
 }
 
+const DOCKER_RUN_SWITCHES = new Set([
+  '--detach', '--disable-content-trust', '--init', '--interactive', '--no-healthcheck', '--oom-kill-disable', '--privileged',
+  '--publish-all', '--quiet', '--read-only', '--replace', '--rm', '--rmi', '--sig-proxy', '--tty', '--use-api-socket',
+]);
+
+/** The image of `docker run`: the first argument that is neither an option nor the value of one. */
+function findImage(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith('-')) return arg;
+    if (arg === '--') return args[i + 1];
+    // `-it` are two switches, `-ie NAME` ends with an option that takes a value, `-eNAME` holds that value
+    const takesNext = arg.startsWith('--') ? !arg.includes('=') && !DOCKER_RUN_SWITCHES.has(arg) : /^-[ditPq]*[^ditPq]$/.test(arg);
+    if (takesNext) i += 1;
+  }
+  return undefined;
+}
+
 /** Finds the runner that downloads a package and starts it, also behind `cmd /c`. */
 export function findPackageRunner(line: string[]): PackageRunner | null {
   let rest = line;
@@ -113,6 +131,10 @@ export function findPackageRunner(line: string[]): PackageRunner | null {
   if (program === 'uvx') return python('uvx', rest.slice(1), '--from');
   if (program === 'uv' && sub === 'tool' && rest[2] === 'run') return python('uv tool run', rest.slice(3), '--from');
   if (program === 'pipx' && sub === 'run') return python('pipx run', rest.slice(2), '--spec');
+  if (/^(?:docker|podman|nerdctl)$/.test(program)) {
+    const start = sub === 'container' ? 2 : 1;
+    if (rest[start] === 'run') return { label: `${program} run`, ecosystem: 'docker', packageSpec: findImage(rest.slice(start + 1)) };
+  }
   if (program === 'deno') {
     // `deno -A npm:some-mcp` is short for `deno run`. Without a scheme it is a file of the project.
     const spec = findPackageSpec(/^(?:run|x|serve)$/.test(sub) ? rest.slice(2) : rest.slice(1), [], DENO_VALUE_FLAGS);
@@ -131,6 +153,10 @@ function splitDenoSpec(spec: string): { name: string; version: string; file: str
 /** How the author of the config can name one version of the package only. */
 export function pinAdvice(runner: PackageRunner, spec: string): string {
   const reason = 'to prevent silent supply-chain updates.';
+  if (runner.ecosystem === 'docker') {
+    const name = spec.replace(/@.*$/, '').replace(/:[^/:]*$/, '');
+    return `Pin an exact version (e.g. \`${name}:1.2.3\`) or the digest of the image (\`@sha256:...\`) ${reason}`;
+  }
   if (runner.ecosystem === 'deno') {
     if (/^https?:/i.test(spec)) return `Use an https URL with the exact version in its path (e.g. \`https://deno.land/x/name@v1.2.3/mod.ts\`) ${reason}`;
     const { name, file } = splitDenoSpec(spec);
@@ -148,6 +174,12 @@ export function pinAdvice(runner: PackageRunner, spec: string): string {
 }
 
 export function isPinnedPackage(runner: PackageRunner, spec: string): boolean {
+  if (runner.ecosystem === 'docker') {
+    // An image without a folder in its name is most often built on this computer, and a variable can hold anything
+    if (!spec.includes('/') || /^localhost[:/]/i.test(spec) || spec.includes('$')) return true;
+    return /@sha256:[0-9a-f]{64}$/i.test(spec) || /:v?\d+\.\d+\.\d+[^/:]*$/.test(spec);
+  }
+
   // Files of this computer do not change behind the user's back
   if (LOCAL_PATH_RE.test(spec)) return true;
   // A full commit hash names one version only: `git+https://...@<sha>`, `github:owner/repo#<sha>`
