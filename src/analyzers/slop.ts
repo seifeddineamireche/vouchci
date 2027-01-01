@@ -23,14 +23,19 @@ const INTENTIONAL_IGNORE_RE =
 // What stands in a block that is still to be written, or code that was switched off
 const PLACEHOLDER_COMMENT_RE = /\b(?:todo|fixme|xxx|hack|handle|implement|placeholder|later)\b|\w\(.*\)\s*;?\s*$|[;{}=]\s*$/im;
 
-/** Tells whether the comments in an empty block say why it is empty: `// A pointer that is not valid leads to nothing`. */
-function explainsEmptyBlock(block: string): boolean {
-  if (INTENTIONAL_IGNORE_RE.test(block)) return true;
-  const text = block
-    .slice(1, -1)
-    .replace(/\/\*+|\*+\/|^[ \t]*(?:\/\/+|\*)/gm, ' ')
-    .trim();
+// What a comment tells a tool, with its codes: `noqa: E722, S110`, `pragma: no cover`, `pylint: disable=bare-except`
+const TOOL_DIRECTIVE_RE =
+  /\b(?:noqa|nosec|nolint)\b:?(?:[\s,]*\b(?:[a-z]{1,4}\d+|(?<=nolint:)[\w,]+))*|\bpragma:\s*no\s+\w+|\b(?:pylint|ruff|pyright|mypy|type):\s*[\w-]+(?:\s*=\s*[\w-]+(?:\s*,\s*[\w-]+)*)?(?:\[[^\]]*\])?/gi;
+
+/** Tells whether a comment says why a block is empty: `A pointer that is not valid leads to nothing`. */
+function isExplanation(comment: string): boolean {
+  if (INTENTIONAL_IGNORE_RE.test(comment)) return true;
+  const text = comment.replace(TOOL_DIRECTIVE_RE, ' ').trim();
   return (text.match(/[\p{L}\p{N}_'’-]+/gu) ?? []).length >= 4 && !PLACEHOLDER_COMMENT_RE.test(text);
+}
+
+function explainsEmptyBlock(block: string): boolean {
+  return isExplanation(block.slice(1, -1).replace(/\/\*+|\*+\/|^[ \t]*(?:\/\/+|\*)/gm, ' '));
 }
 
 const STUB_THROW_RE =
@@ -44,7 +49,14 @@ const TS_DIRECTIVE_RE = /(?:^|\n)[ \t/*]*@ts-(nocheck|ignore|expect-error)(?![\w
 // The error may have any name (`err`, `closeErr`, `e`), and may be set in the same `if`.
 const GO_ERR_CHECK = String.raw`\bif\s+(?:[^{};]*;\s*)?(?:\w*[eE]rr\w*|e)\s*!=\s*nil\s*\{\s*`;
 const GO_EMPTY_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}\}`);
-const GO_OPEN_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}$`);
+const GO_OPEN_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}(//.*)?$`);
+
+// A line that is only a comment can switch a linter off, but it can also speak about that: `# The first \`# noqa\` counts`
+const PY_LINT_DIRECTIVE = String.raw`#\s*(?:(?:(?:flake8|ruff):\s*)?noqa|(?:type|pyright):\s*ignore|mypy:\s*ignore-errors|pylint:\s*disable)\b`;
+const PY_LINT_DIRECTIVE_RE = new RegExp(PY_LINT_DIRECTIVE);
+const PY_LINT_DIRECTIVE_LINE_RE = new RegExp(`^${PY_LINT_DIRECTIVE}`);
+const GO_LINT_DIRECTIVE_RE = /\/\/\s*nolint\b/;
+const GO_LINT_DIRECTIVE_LINE_RE = /^\/\/\s*nolint\b/;
 
 // Nobody writes a line this long: it is the output of a bundler, whatever the folder is called
 const MINIFIED_LINE_LENGTH = 1000;
@@ -373,6 +385,11 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
   return findings.filter((f) => (sourceLines[(f.line ?? 1) - 1] ?? '').length < MINIFIED_LINE_LENGTH);
 }
 
+/** The text of the comment in a line, without the `#`. */
+function pythonComment(line: string): string {
+  return /#+(.*)$/.exec(line)?.[1] ?? '';
+}
+
 function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
   const findings: Finding[] = [];
   const isTestFile = TEST_FILE_PATTERN.test(file.path);
@@ -388,12 +405,13 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
       const lineObj = hunk.addedLines[idx]!;
       const text = lineObj.content;
       const trimmed = text.trim();
+      const isComment = trimmed.startsWith(isPython ? '#' : '//');
 
       // Non-JS/TS linter suppressions
       if (!isTestFile) {
         if (
-          (isPython && /#\s*(?:noqa|type:\s*ignore)\b/.test(trimmed)) ||
-          (isGo && /\/\/\s*nolint\b/.test(trimmed))
+          (isPython && (isComment ? PY_LINT_DIRECTIVE_LINE_RE : PY_LINT_DIRECTIVE_RE).test(trimmed)) ||
+          (isGo && (isComment ? GO_LINT_DIRECTIVE_LINE_RE : GO_LINT_DIRECTIVE_RE).test(trimmed))
         ) {
           findings.push({
             ruleId: 'slop/lint-suppression',
@@ -413,7 +431,7 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
         if (pyExceptHeaderRe.test(trimmed)) {
           const afterColon = trimmed.slice(trimmed.indexOf(':') + 1).trim();
           if (/^(?:pass|\.\.\.)\s*(?:#.*)?$/.test(afterColon)) {
-            if (!INTENTIONAL_IGNORE_RE.test(afterColon)) {
+            if (!isExplanation(pythonComment(afterColon))) {
               findings.push({
                 ruleId: 'slop/empty-catch',
                 pillar: 'slop',
@@ -428,16 +446,16 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
           } else if (afterColon === '' || afterColon.startsWith('#')) {
             // Look ahead past blank or comment lines for bare `pass` / `...`
             let lookIdx = idx + 1;
-            let commentCtx = afterColon;
+            let comment = pythonComment(afterColon);
             while (lookIdx < hunk.addedLines.length) {
               const candidate = hunk.addedLines[lookIdx]!;
               const cTrim = candidate.content.trim();
               if (cTrim === '' || cTrim.startsWith('#')) {
-                commentCtx += ' ' + cTrim;
+                comment += `\n${pythonComment(cTrim)}`;
                 lookIdx += 1;
                 continue;
               }
-              if (/^(?:pass|\.\.\.)\s*(?:#.*)?$/.test(cTrim) && !INTENTIONAL_IGNORE_RE.test(commentCtx + ' ' + cTrim)) {
+              if (/^(?:pass|\.\.\.)\s*(?:#.*)?$/.test(cTrim) && !isExplanation(`${comment}\n${pythonComment(cTrim)}`)) {
                 findings.push({
                   ruleId: 'slop/empty-catch',
                   pillar: 'slop',
@@ -454,7 +472,7 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
           }
         }
 
-        if (/\braise\s+NotImplementedError\b/.test(trimmed)) {
+        if (!isComment && /\braise\s+NotImplementedError\b/.test(trimmed)) {
           findings.push({
             ruleId: 'slop/hollow-function',
             pillar: 'slop',
@@ -469,7 +487,8 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
       }
 
       // Go-specific slop checks
-      if (isGo && !isTestFile) {
+      if (isGo && !isTestFile && !isComment) {
+        const openErrCheck = GO_OPEN_ERR_RE.exec(trimmed);
         if (GO_EMPTY_ERR_RE.test(trimmed)) {
           findings.push({
             ruleId: 'slop/empty-catch',
@@ -481,9 +500,20 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
             suggestion: 'Return or handle `err` explicitly.',
             snippet: trimmed,
           });
-        } else if (GO_OPEN_ERR_RE.test(trimmed)) {
-          const next = hunk.addedLines[idx + 1];
-          if (next && next.lineNumber === lineObj.lineNumber + 1 && /^\s*\}\s*$/.test(next.content)) {
+        } else if (openErrCheck) {
+          let comment = (openErrCheck[1] ?? '').replace(/^\/\/+/, '');
+          let nextIdx = idx + 1;
+          while (/^\s*(?:\/\/.*)?$/.test(hunk.addedLines[nextIdx]?.content ?? '}')) {
+            comment += `\n${hunk.addedLines[nextIdx]!.content.replace(/^\s*\/\/+/, '')}`;
+            nextIdx += 1;
+          }
+          const next = hunk.addedLines[nextIdx];
+          if (
+            next &&
+            next.lineNumber === lineObj.lineNumber + nextIdx - idx &&
+            /^\s*\}\s*$/.test(next.content) &&
+            !isExplanation(comment)
+          ) {
             findings.push({
               ruleId: 'slop/empty-catch',
               pillar: 'slop',
@@ -512,7 +542,7 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
 
       // Rust-specific slop checks
       if (isRust && !isTestFile) {
-        if (/\b(?:todo!|unimplemented!)\s*\(/.test(trimmed)) {
+        if (!isComment && /\b(?:todo!|unimplemented!)\s*\(/.test(trimmed)) {
           findings.push({
             ruleId: 'slop/hollow-function',
             pillar: 'slop',

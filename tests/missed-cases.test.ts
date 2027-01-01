@@ -114,6 +114,56 @@ describe('cases that VouchCI used to miss or to report wrongly', () => {
     ],
     'go/named.go': ['package a\n\nfunc f() {\n\tif closeErr != nil {}\n}\n', ['slop/empty-catch:error']],
 
+    'py/explained.py': [
+      `def f():
+    try:
+        g()
+    except TypeError:
+        # Some callables don't support weak references.
+        pass
+    try:
+        g()
+    except OSError:  # noqa: S110
+        pass  # the file may be gone by now
+    try:
+        g()
+    except OSError: pass  # a second close does no harm
+`,
+      ['slop/lint-suppression:warning'],
+    ],
+    'py/not-explained.py': [
+      `def f():
+    try:
+        g()
+    except OSError:
+        # TODO: decide what to do here
+        pass
+    try:
+        g()
+    except OSError:
+        # log.warning("could not read the file %s", path)
+        pass
+    try:
+        g()
+    except Exception:  # noqa: BLE001, S110  # pylint: disable=broad-except,bare-except  # pragma: no cover
+        pass
+`,
+      ['slop/empty-catch:error', 'slop/empty-catch:error', 'slop/lint-suppression:warning', 'slop/empty-catch:error'],
+    ],
+    'py/directives.py': [
+      '# flake8: noqa\n# mypy: ignore-errors\n# The first `# type: ignore` on a line counts\nx = f()  # pyright: ignore[reportCallIssue]\n# raise NotImplementedError\n',
+      ['slop/lint-suppression:warning', 'slop/lint-suppression:warning', 'slop/lint-suppression:warning'],
+    ],
+    'go/explained.go': [
+      'package a\n\n// A panic("not implemented") or an //nolint is not wanted here\nfunc f() {\n\tif err != nil { // the cache is only there for speed\n\t}\n\tif err != nil {\n\t\t// A second close gives an error\n\t\t// that nobody needs.\n\t}\n}\n',
+      [],
+    ],
+    'go/not-explained.go': [
+      'package a\n\nfunc f() {\n\tif err != nil {\n\t\t// TODO\n\t}\n\tif err != nil { // handle it\n\n\t}\n}\n',
+      ['slop/empty-catch:error', 'slop/empty-catch:error'],
+    ],
+    'src/mentioned.rs': ['/// Panics as `todo!()` does.\nfn f() {\n    // unimplemented!()\n    todo!()\n}\n', ['slop/hollow-function:error']],
+
     // Assertions that compare two values which are not the same
     'test/iterator.test.ts': ["it('x', () => {\n  expect(g.next().value).toBe(g.next().value);\n});\n", []],
     'test/stable.test.ts': ["it('x', () => {\n  expect([hash('a')]).toEqual([hash('a')]);\n});\n", []],
