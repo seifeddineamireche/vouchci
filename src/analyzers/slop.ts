@@ -20,6 +20,19 @@ const CLI_OR_SCRIPT_PATTERN = /(?:^|\/)(?:cli|bin|scripts?|examples?)\/|(?:^|\/)
 const INTENTIONAL_IGNORE_RE =
   /\b(?:intentional|expected|ignore|ignored|non-fatal|best-effort|noop|no-op|fallback|safe to ignore)\b/i;
 
+// What stands in a block that is still to be written, or code that was switched off
+const PLACEHOLDER_COMMENT_RE = /\b(?:todo|fixme|xxx|hack|handle|implement|placeholder|later)\b|\w\(.*\)\s*;?\s*$|[;{}=]\s*$/im;
+
+/** Tells whether the comments in an empty block say why it is empty: `// A pointer that is not valid leads to nothing`. */
+function explainsEmptyBlock(block: string): boolean {
+  if (INTENTIONAL_IGNORE_RE.test(block)) return true;
+  const text = block
+    .slice(1, -1)
+    .replace(/\/\*+|\*+\/|^[ \t]*(?:\/\/+|\*)/gm, ' ')
+    .trim();
+  return (text.match(/[\p{L}\p{N}_'’-]+/gu) ?? []).length >= 4 && !PLACEHOLDER_COMMENT_RE.test(text);
+}
+
 const STUB_THROW_RE =
   /^\s*(?:not[\s_-]+implemented|unimplemented|todo\b|fixme\b|stub\b)/i;
 
@@ -183,7 +196,7 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
       const block = node.block;
       if (isEffectivelyEmptyBlock(block)) {
         const rawBlockText = content.slice(block.getStart(sourceFile), block.getEnd());
-        if (!INTENTIONAL_IGNORE_RE.test(rawBlockText)) {
+        if (!explainsEmptyBlock(rawBlockText)) {
           findings.push({
             ruleId: 'slop/empty-catch',
             pillar: 'slop',
@@ -214,7 +227,7 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
         isEffectivelyEmptyBlock(handler.body)
       ) {
         const rawBody = content.slice(handler.body.getStart(sourceFile), handler.body.getEnd());
-        if (!INTENTIONAL_IGNORE_RE.test(rawBody)) {
+        if (!explainsEmptyBlock(rawBody)) {
           findings.push({
             ruleId: 'slop/empty-catch',
             pillar: 'slop',

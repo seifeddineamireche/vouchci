@@ -7,6 +7,8 @@
   are built locally.
 - `test-honesty/empty-test` no longer reports a test whose assertions are in a helper function, in the same file or in a
   file of the test folders that it imports.
+- `slop/empty-catch` accepts any comment that says why the block is empty, not only one with a word like "ignore" or
+  "expected". A `TODO` or code that was commented out is still reported.
 - The rule folders of Cline, Windsurf and Devin, `.gemini/settings.json` and `.devin/mcp_config.json` are checked too.
 
 ## 0.1.2 - 2026-12-25
