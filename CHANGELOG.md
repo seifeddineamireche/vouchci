@@ -5,6 +5,8 @@
 - `security/mcp-unpinned-package` also flags packages that Deno runs without an exact version (`npm:`, `jsr:` and URLs), and the
   images of `docker run`, `podman run` and `nerdctl run`. Images without a `/` in their name are left out, because most of them
   are built locally.
+- `test-honesty/empty-test` no longer reports a test whose assertions are in a helper function, in the same file or in a
+  file of the test folders that it imports.
 - The rule folders of Cline, Windsurf and Devin, `.gemini/settings.json` and `.devin/mcp_config.json` are checked too.
 
 ## 0.1.2 - 2026-12-25

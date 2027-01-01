@@ -63,6 +63,45 @@ describe('analyzeTestHonesty', () => {
     assert.ok(ids.includes('test-honesty/empty-test'));
   });
 
+  it('looks for the assertions of a test in the helpers that it calls', () => {
+    const emptyTests = (path: string, content: string, others: Record<string, string> = {}): number => {
+      const ctx = makeTestContext(path, content);
+      const readHeadFile = (p: string): string | null => (p === path ? content : (others[p] ?? null));
+      return analyzeTestHonesty({ ...ctx, readHeadFile }).filter((f) => f.ruleId === 'test-honesty/empty-test').length;
+    };
+
+    // In the same file, also declared inside a block or called through another helper
+    const local = (helper: string, call: string): number => emptyTests('test/a.js', `${helper}\nit('works', (tc) => ${call});\n`);
+    assert.equal(local('async function delivers(tc, cfg) { assert.ok(await run(cfg)) }', 'delivers(tc, {})'), 0);
+    assert.equal(local('const check = (rows) => { for (const r of rows) expect(r.a).toBe(r.b) }', '{ check([]) }'), 0);
+    assert.equal(local('function a() { b() }\nfunction b() { assert(x) }', 'a()'), 0);
+    assert.equal(local('const check = (ctx, rows) => rows.forEach((r) => ctx.equal(r[0], r[1]))', '{ check(tc, []) }'), 0);
+
+    // These ones check nothing
+    assert.equal(local('const build = (cfg) => ({ ...cfg })', '{ build({}) }'), 1);
+    assert.equal(local('function a() { b() }\nfunction b() { a() }', 'a()'), 1);
+    assert.equal(local('const find = (text) => text.match(/a/)', "{ find('a') }"), 1);
+    assert.equal(local('', '{ missing() }'), 1);
+
+    // In a file of the test folder
+    const helpers = {
+      'tests/visual/helpers.ts': 'export function runDocTest(fn) { expect(render(fn)).toMatchImageSnapshot() }',
+      'tests/lib/index.js': 'const check = (t, a, b) => t.equal(a, b)\nexport default check',
+      'tests/other.js': 'export const load = () => 1',
+      'src/parse.js': "export function parse(s) { if (!s) throw new Error('empty') }",
+    };
+    const imported = (line: string, call: string): number =>
+      emptyTests('tests/visual/images.spec.js', `${line}\ntest('draws', function () { ${call} });\n`, helpers);
+    assert.equal(imported("import { runDocTest } from './helpers';", 'return runDocTest(draw)'), 0);
+    assert.equal(imported("import { runDocTest as run } from './helpers.js';", 'return run(draw)'), 0);
+    assert.equal(imported("const { runDocTest } = require('./helpers');", 'runDocTest(draw)'), 0);
+    assert.equal(imported("import check from '../lib';", 'check(t, 1, 1)'), 0);
+    assert.equal(imported("import { load } from '../other.js';", 'load()'), 1);
+    // The code under test is not a helper, even when it can throw
+    assert.equal(imported("import { parse } from '../../src/parse.js';", "parse('a')"), 1);
+    assert.equal(imported("import { parse } from '../../../../parse.js';", "parse('a')"), 1);
+  });
+
   it('detects removed assertions in modified test files', () => {
     const newCode = [
       'it("validates user", () => {',

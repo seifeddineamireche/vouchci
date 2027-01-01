@@ -153,12 +153,144 @@ function getFirstParameterName(fn: ts.ArrowFunction | ts.FunctionExpression): st
 const CONTEXT_ASSERTION_RE =
   /^(?:is|isNot|not|ok|notOk|true|false|truthy|falsy|equals?|strictEqual|deepEqual|same|strictSame|like|unlike|match|matches|has|hasStrict|type|throws|throwsAsync|rejects|resolves|resolveMatch|doesNotThrow|error|ifError|regex|snapshot|matchSnapshot|pass|fail|assert|plan|(?:not|loose|strict)[A-Z]\w*)$/;
 
-function containsAssertion(callback: ts.ArrowFunction | ts.FunctionExpression): boolean {
-  const contextNames = new Set(['t']);
-  const own = getFirstParameterName(callback);
-  if (own) contextNames.add(own);
+type FunctionNode = ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration;
+type ReadFile = (filePath: string) => string | null;
 
-  return someNode(callback.body, (n) => {
+/** The functions that a test file can call by name: its own, and those of the test helpers that it imports. */
+interface Helpers {
+  find: (name: string) => Array<{ fn: FunctionNode; helpers: Helpers }>;
+}
+
+/** The path of `./helpers` seen from `tests/a.test.js`, or `null` outside of the repository. */
+function resolveImport(from: string, specifier: string): string | null {
+  const parts = from.split('/').slice(0, -1);
+  for (const part of specifier.split('/')) {
+    if (part === '..') {
+      if (parts.pop() === undefined) return null;
+    } else if (part !== '.' && part !== '') {
+      parts.push(part);
+    }
+  }
+  return parts.join('/');
+}
+
+const SCRIPT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+
+/** Reads an imported test helper. Code outside of the test folders is what the test checks, not a helper. */
+function readHelperFile(from: string, specifier: string, readFile: ReadFile): { path: string; content: string } | null {
+  if (!specifier.startsWith('.')) return null;
+  const base = resolveImport(from, specifier);
+  if (base === null) return null;
+  // TypeScript imports `./helpers.js` from `helpers.ts`
+  const stem = base.replace(/\.[cm]?jsx?$/, '');
+  const candidates = [base, ...SCRIPT_EXTENSIONS.flatMap((ext) => [stem + ext, `${base}/index${ext}`])];
+  for (const path of new Set(candidates)) {
+    if (!JS_TS_FILE.test(path) || !TEST_FILE_PATTERN.test(path)) continue;
+    const content = readFile(path);
+    if (content !== null) return { path, content };
+  }
+  return null;
+}
+
+function createHelpers(sf: ts.SourceFile, filePath: string, readFile: ReadFile, files: Map<string, Helpers>): Helpers {
+  const functions = new Map<string, FunctionNode[]>();
+  const imports = new Map<string, { specifier: string; name: string }>();
+  files.set(filePath, { find });
+
+  const addFunction = (name: string, fn: FunctionNode): void => {
+    functions.set(name, [...(functions.get(name) ?? []), fn]);
+  };
+
+  forEachNode(sf, (node) => {
+    if (ts.isFunctionDeclaration(node)) {
+      if (node.name) addFunction(node.name.text, node);
+      if (node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) addFunction('default', node);
+    } else if (ts.isExportAssignment(node)) {
+      const value = unwrapParentheses(node.expression);
+      if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) addFunction('default', value);
+      if (ts.isIdentifier(value)) imports.set('default', { specifier: '', name: value.text });
+    } else if (ts.isVariableDeclaration(node) && node.initializer) {
+      const value = unwrapParentheses(node.initializer);
+      if (ts.isIdentifier(node.name) && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) {
+        addFunction(node.name.text, value);
+      }
+      // `const { check } = require('./helpers')`
+      const source = ts.isCallExpression(value) && ts.isIdentifier(value.expression) && value.expression.text === 'require' && value.arguments[0];
+      if (source && ts.isStringLiteralLike(source) && ts.isObjectBindingPattern(node.name)) {
+        for (const el of node.name.elements) {
+          if (!ts.isIdentifier(el.name)) continue;
+          const name = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+          imports.set(el.name.text, { specifier: source.text, name });
+        }
+      }
+    } else if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.importClause) {
+      const specifier = node.moduleSpecifier.text;
+      const { name, namedBindings } = node.importClause;
+      if (name) imports.set(name.text, { specifier, name: 'default' });
+      if (namedBindings && ts.isNamedImports(namedBindings)) {
+        for (const el of namedBindings.elements) {
+          imports.set(el.name.text, { specifier, name: (el.propertyName ?? el.name).text });
+        }
+      }
+    }
+  });
+
+  function find(name: string): Array<{ fn: FunctionNode; helpers: Helpers }> {
+    const own = functions.get(name);
+    if (own) return own.map((fn) => ({ fn, helpers: { find } }));
+    const imported = imports.get(name);
+    if (!imported) return [];
+    // `export default check`
+    if (imported.specifier === '') return imported.name === name ? [] : find(imported.name);
+    const file = readHelperFile(filePath, imported.specifier, readFile);
+    if (!file) return [];
+    const helpers =
+      files.get(file.path) ??
+      createHelpers(
+        ts.createSourceFile(file.path, file.content, ts.ScriptTarget.Latest, true, getScriptKind(file.path)),
+        file.path,
+        readFile,
+        files,
+      );
+    return helpers.find(imported.name);
+  }
+
+  return { find };
+}
+
+// A helper may call another one, and so on
+const MAX_HELPER_DEPTH = 5;
+
+/** Tells whether the call runs a helper that asserts: `checkRows(t, rows)` with `t.equal()` inside. */
+function callsAssertingHelper(
+  call: ts.CallExpression,
+  contextNames: Set<string>,
+  helpers: Helpers,
+  seen: Set<FunctionNode>,
+): boolean {
+  if (!ts.isIdentifier(call.expression) || seen.size >= MAX_HELPER_DEPTH) return false;
+  return helpers.find(call.expression.text).some((found) => {
+    if (seen.has(found.fn)) return false;
+    // The helper may have another name for the context of the test
+    const names = new Set(['t']);
+    call.arguments.forEach((arg, i) => {
+      const parameter = found.fn.parameters[i]?.name;
+      if (ts.isIdentifier(arg) && contextNames.has(arg.text) && parameter && ts.isIdentifier(parameter)) {
+        names.add(parameter.text);
+      }
+    });
+    return containsAssertion(found.fn, names, found.helpers, new Set([...seen, found.fn]));
+  });
+}
+
+function containsAssertion(
+  fn: FunctionNode,
+  contextNames: Set<string>,
+  helpers: Helpers,
+  seen: Set<FunctionNode> = new Set(),
+): boolean {
+  if (!fn.body) return false;
+  return someNode(fn.body, (n) => {
     // A test that throws when something is wrong does check something
     if (ts.isThrowStatement(n)) return true;
     // Chai: `value.should.equal(3)`, `value.should.be.true`
@@ -167,7 +299,10 @@ function containsAssertion(callback: ts.ArrowFunction | ts.FunctionExpression): 
 
     const callee = n.expression;
     if (ts.isIdentifier(callee)) {
-      return /^(?:expect|assert|should|fail|verify|expect[A-Z]\w*|assert[A-Z]\w*)$/.test(callee.text);
+      return (
+        /^(?:expect|assert|should|fail|verify|expect[A-Z]\w*|assert[A-Z]\w*)$/.test(callee.text) ||
+        callsAssertingHelper(n, contextNames, helpers, seen)
+      );
     }
     if (!ts.isPropertyAccessExpression(callee)) return false;
     if (
@@ -283,13 +418,19 @@ function skipFinding(file: DiffFile, line: number, what: string, conditional: bo
   };
 }
 
-function analyzeJsTsTestAst(file: DiffFile, content: string): Finding[] {
+function analyzeJsTsTestAst(file: DiffFile, content: string, readFile: ReadFile): Finding[] {
   const findings: Finding[] = [];
   const sourceLines = content.split(/\r?\n/);
   const sf = ts.createSourceFile(file.path, content, ts.ScriptTarget.Latest, true, getScriptKind(file.path));
   const lineOf = createLineLookup(content);
   const getSnippet = (line: number): string => (sourceLines[line - 1] ?? '').trim();
   const startLineOf = (node: ts.Node): number => lineOf(node.getStart(sf));
+  let helpers: Helpers | undefined;
+
+  function checksSomething(callback: ts.ArrowFunction | ts.FunctionExpression): boolean {
+    helpers ??= createHelpers(sf, file.path, readFile, new Map());
+    return containsAssertion(callback, new Set(['t', getFirstParameterName(callback) ?? 't']), helpers);
+  }
 
   function firstAddedLine(node: ts.Node): number | undefined {
     const end = lineOf(node.getEnd());
@@ -375,7 +516,7 @@ function analyzeJsTsTestAst(file: DiffFile, content: string): Finding[] {
           file.addedLineNumbers.has(line) &&
           callback &&
           !modifiers.some((m) => m.text === 'todo') &&
-          !containsAssertion(callback)
+          !checksSomething(callback)
         ) {
           findings.push({
             ruleId: 'test-honesty/empty-test',
@@ -745,7 +886,7 @@ export function analyzeTestHonesty(ctx: RuleContext): Finding[] {
 
     const content = ctx.readHeadFile(file.path);
     if (content !== null && JS_TS_FILE.test(file.path)) {
-      findings.push(...analyzeJsTsTestAst(file, content));
+      findings.push(...analyzeJsTsTestAst(file, content, ctx.readHeadFile));
     }
 
     findings.push(...analyzeTestDiffGeneric(file, content));
