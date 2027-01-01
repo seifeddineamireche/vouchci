@@ -8,7 +8,11 @@
 - `test-honesty/empty-test` no longer reports a test whose assertions are in a helper function, in the same file or in a
   file of the test folders that it imports.
 - `slop/empty-catch` accepts any comment that says why the block is empty, not only one with a word like "ignore" or
-  "expected". A `TODO` or code that was commented out is still reported.
+  "expected". A `TODO` or code that was commented out is still reported. This works in JavaScript, Python and Go.
+- `slop/empty-catch` finds `if err != nil {}` in Go with only a `TODO` inside.
+- `slop/lint-suppression` finds `# flake8: noqa`, `# ruff: noqa`, `# mypy: ignore-errors`, `# pyright: ignore` and
+  `# pylint: disable`, and leaves out comments that only mention a directive. `slop/hollow-function` leaves out
+  `raise NotImplementedError`, `todo!()` and `panic("not implemented")` in comments.
 - `agent-budget/token-bloat` no longer fails a change because the files were over `maxTotalTokens` before it. Such a change
   gets an `info`, and only when the total grows. Moving text from one agent file to another is not reported.
 - `test-honesty/assertion-removed` no longer reports the assertions of a test that moved to another file in the same change.

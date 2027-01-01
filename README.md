@@ -143,7 +143,7 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 - `slop/empty-catch` — Empty `catch {}` / `.catch(() => {})` (JS/TS), `except: pass` / `except* E: ...` (Python), empty `if err != nil {}` / `if err := f(); err != nil {}` (Go).
 - `slop/hollow-function` — Empty named functions, `throw new Error("Not implemented")`, `raise NotImplementedError`, Rust `todo!()`/`unimplemented!()`, and `TODO`-commented stub returns.
 - `slop/type-escape` — Added `as any`, `: any`, `@ts-nocheck`, `@ts-ignore`, and bare `@ts-expect-error` without justification (scanned via TS AST & comment scanner — never false-positives on Markdown or string literals).
-- `slop/lint-suppression` — Newly introduced `eslint-disable`, `biome-ignore`, `oxlint-disable`, `# noqa`, `# type: ignore`, or `//nolint`.
+- `slop/lint-suppression` — Newly introduced `eslint-disable`, `biome-ignore`, `oxlint-disable`, `# noqa`, `# type: ignore`, `# pyright: ignore`, `# mypy: ignore-errors`, `# pylint: disable`, or `//nolint`. A comment that only mentions one of them does not count.
 - `slop/debugger` — Leftover `debugger;` statements (`error`).
 - `slop/console-log` — Stray `console.log()` calls in non-CLI application source files (`info`).
 - `security/hardcoded-secret` — AWS (`AKIA`/`ASIA`), GitHub (`gh*`/`github_pat_`), Anthropic (`sk-ant-`), OpenAI (`sk-proj-`), Google (`AIza`), Stripe (`sk_live_`), Slack, and private key blocks — with central redaction so snippets never leak real secrets.
