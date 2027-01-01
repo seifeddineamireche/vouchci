@@ -63,6 +63,35 @@ describe('analyzeAgentBudget', () => {
     assert.ok(findings.some((f) => f.ruleId === 'agent-budget/token-bloat'));
   });
 
+  it('reports the total cap as an error only for the change that goes over it', () => {
+    const rules = (count: number): string =>
+      Array.from({ length: count }, (_, i) => `Rule ${i}: follow strict convention number ${i} across modules.`).join('\n');
+    const check = (base: Record<string, string>, head: Record<string, string>): string[] => {
+      const { findings, summary } = analyzeAgentBudget({
+        cwd: process.cwd(),
+        files: Object.entries(head).map(([path, text]) => makeFileDiff(path, text, path in base ? 'modified' : 'added')),
+        config: { ...DEFAULT_CONFIG, budget: { maxAddedTokens: 2000, maxPercentIncrease: 50, maxTotalTokens: 7000 } },
+        readBaseFile: (path) => base[path] ?? null,
+        readHeadFile: (path) => head[path] ?? null,
+      });
+      assert.equal(summary.budgetExceeded, findings.some((f) => f.severity !== 'info'));
+      return findings.map((f) => f.severity);
+    };
+
+    // Each rule is 18 tokens: 5,760 for 320 of them, and 7,560 for 420
+    assert.deepEqual(check({ 'AGENTS.md': rules(320) }, { 'AGENTS.md': rules(420) }), ['error']);
+    // It was over the cap before
+    assert.deepEqual(check({ 'AGENTS.md': rules(420) }, { 'AGENTS.md': rules(422) }), ['info']);
+    assert.deepEqual(check({ 'AGENTS.md': rules(420) }, { 'AGENTS.md': rules(419) }), []);
+    // A rule that moves to another file does not make the total grow
+    assert.deepEqual(
+      check({ 'AGENTS.md': rules(420), 'GEMINI.md': rules(10) }, { 'AGENTS.md': rules(400), 'GEMINI.md': rules(29) }),
+      [],
+    );
+    // Too much at once is still a warning
+    assert.deepEqual(check({ 'AGENTS.md': rules(420) }, { 'AGENTS.md': rules(600) }), ['warning', 'info']);
+  });
+
   it('audits .mcp.json for dangerous shell commands, unpinned packages, broad filesystem, and hardcoded secrets', () => {
     const riskyMcp = JSON.stringify(
       {

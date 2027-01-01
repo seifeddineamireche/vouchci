@@ -409,8 +409,20 @@ export function analyzeAgentBudget(ctx: RuleContext): {
       }
     }
 
-    const anyFileGrew = deltas.some((d) => d.deltaTokens > 0);
-    if (anyFileGrew && totalHeadTokens > maxTotalTokens) {
+    // A change is not blamed for what was over the cap before it: the limits above watch how much it adds
+    if (totalHeadTokens > maxTotalTokens && totalBaseTokens > maxTotalTokens) {
+      if (totalDeltaTokens > 0) {
+        findings.push({
+          ruleId: 'agent-budget/token-bloat',
+          pillar: 'agent-budget',
+          severity: 'info',
+          file: largestFile.file,
+          line: 1,
+          message: `Modified agent context was over the cap of ${maxTotalTokens.toLocaleString('en-US')} tokens already, and grew from ${totalBaseTokens.toLocaleString('en-US')} to ${totalHeadTokens.toLocaleString('en-US')}.`,
+          suggestion: 'Split large prompt files into on-demand docs so every agent turn stays fast and affordable.',
+        });
+      }
+    } else if (totalDeltaTokens > 0 && totalHeadTokens > maxTotalTokens) {
       budgetExceeded = true;
       findings.push({
         ruleId: 'agent-budget/token-bloat',
