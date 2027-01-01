@@ -164,6 +164,97 @@ describe('cases that VouchCI used to miss or to report wrongly', () => {
     ],
     'src/mentioned.rs': ['/// Panics as `todo!()` does.\nfn f() {\n    // unimplemented!()\n    todo!()\n}\n', ['slop/hollow-function:error']],
 
+    // Methods that subclasses write, and code that is still missing
+    'py/abstract.py': [
+      `class Shape(ABC):
+    def area(self):
+        raise NotImplementedError
+
+class Reader:
+    @abstractmethod
+    def read(
+        self,
+        size: int,
+    ) -> bytes:
+        """Gives the next bytes."""
+        raise NotImplementedError()
+
+    def close(self):
+        """Subclasses close their file here."""
+        raise NotImplementedError
+
+    def seek(self, offset):
+        raise NotImplementedError(
+            f"{type(self).__name__} must override seek()"
+        )
+
+    def path(self, name):
+        raise NotImplementedError("This storage doesn't support absolute paths.")
+
+    def update(self):
+        raise NotImplementedError('update() must be implemented.')
+
+class AbstractServer:
+    def serve(self):
+        raise NotImplementedError
+
+def fork():
+    if sys.platform == "win32":
+        raise NotImplementedError("Windows has no fork")
+    if sys.platform == "wasi":
+        raise NotImplementedError("fork is not implemented for WASI")
+    return os.fork()
+`,
+      [],
+    ],
+    'py/missing.py': [
+      `class Shape(Base):
+    """An abstract text that is far away from the method."""
+
+    def area(self):
+        raise NotImplementedError
+
+    def name(self):
+        """Gives the name."""
+        raise NotImplementedError("TODO")
+
+def load(kind):
+    if kind == "a":
+        raise NotImplementedError
+    elif kind == "b":
+        raise NotImplementedError("Not implemented for now")
+    raise NotImplementedError("later")
+`,
+      Array<string>(5).fill('slop/hollow-function:error'),
+    ],
+    'src/abstract.ts': [
+      `export class Shape {
+  area(): number {
+    throw new Error('Not implemented: a subclass has to write area()');
+  }
+  name(): string {
+    throw new NotImplementedError(\`\${this.constructor.name} must override name()\`);
+  }
+}
+`,
+      [],
+    ],
+    'src/missing.ts': [
+      `export class Shape {
+  area(): number {
+    throw new Error('Method not implemented.');
+  }
+  name(): string {
+    throw new Error('Not yet implemented');
+  }
+  size(): number {
+    throw new NotImplementedError('size');
+  }
+}
+`,
+      Array<string>(3).fill('slop/hollow-function:error'),
+    ],
+
     // Assertions that compare two values which are not the same
     'test/iterator.test.ts': ["it('x', () => {\n  expect(g.next().value).toBe(g.next().value);\n});\n", []],
     'test/stable.test.ts': ["it('x', () => {\n  expect([hash('a')]).toEqual([hash('a')]);\n});\n", []],

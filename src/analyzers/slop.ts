@@ -38,8 +38,17 @@ function explainsEmptyBlock(block: string): boolean {
   return isExplanation(block.slice(1, -1).replace(/\/\*+|\*+\/|^[ \t]*(?:\/\/+|\*)/gm, ' '));
 }
 
+// Also what editors write for a missing method: `Method not implemented.`
 const STUB_THROW_RE =
-  /^\s*(?:not[\s_-]+implemented|unimplemented|todo\b|fixme\b|stub\b)/i;
+  /^\s*(?:(?:this\s+)?(?:method|function|feature)\s+(?:is\s+)?)?(?:not[\s_-]+(?:yet[\s_-]+)?implemented|unimplemented|todo\b|fixme\b|stub\b)/i;
+
+// A method that other classes have to write is complete as it is
+const ABSTRACT_METHOD_RE = /\b(?:sub-?class(?:es)?|(?:child|derived|inheriting|concrete)\s+class(?:es)?|overrid(?:e|es|den|ing)|abstract(?:method)?)\b/i;
+// `area() must be implemented`, `Redis does not implement restart`, `This storage doesn't support absolute paths`
+const MEANT_MESSAGE_RE = new RegExp(
+  String.raw`${ABSTRACT_METHOD_RE.source}|\b(?:must|should|has to|have to|needs? to)\b.*\bimplement|(?:\b(?:not|cannot)|n't)\s+(?:implement|support(?:ed)?)\b|\bnot\s+implemented\s+(?:for|on|with)\s+(?!now\b|the\s+moment\b)|\bunsupported\b`,
+  'i',
+);
 
 // A directive counts only where the tool reads it: at the start of a comment, or of a line in it.
 const LINT_DIRECTIVE_RE =
@@ -98,8 +107,9 @@ function isNotImplementedThrow(stmt: ts.Statement, sf: ts.SourceFile): boolean {
 
   if (ts.isNewExpression(expr)) {
     const callee = expr.expression.getText(sf);
-    if (/NotImplemented/i.test(callee)) return true;
     const firstArg = expr.arguments?.[0];
+    if (firstArg && MEANT_MESSAGE_RE.test(firstArg.getText(sf))) return false;
+    if (/NotImplemented/i.test(callee)) return true;
     if (firstArg && (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg))) {
       return STUB_THROW_RE.test(firstArg.text);
     }
@@ -385,17 +395,66 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
   return findings.filter((f) => (sourceLines[(f.line ?? 1) - 1] ?? '').length < MINIFIED_LINE_LENGTH);
 }
 
+/**
+ * Tells whether `raise NotImplementedError` says something else than that code is missing: that subclasses write the
+ * method, or that one case is not supported (`if sys.platform == "win32": raise NotImplementedError("No fork on Windows")`).
+ */
+function isMeantNotImplementedError(lines: string[], lineNumber: number): boolean {
+  const indentOf = (line: string): number => /^\s*/.exec(line)![0].replace(/\t/g, '    ').length;
+  const isBlank = (line: string): boolean => /^\s*(?:#.*)?$/.test(line);
+  const raiseIndex = lineNumber - 1;
+  const raised = lines.slice(raiseIndex, raiseIndex + 6).join('\n');
+  const message = /\braise\s+NotImplementedError\s*\(\s*[rbfu]*("""|'''|"|')([\s\S]*?)\1/i.exec(raised)?.[2];
+  if (message !== undefined && MEANT_MESSAGE_RE.test(message)) return true;
+
+  // The head of the block: the next line above with a smaller indentation that ends with a colon
+  let indent = indentOf(lines[raiseIndex] ?? '');
+  let head = raiseIndex - 1;
+  while (head >= 0 && (isBlank(lines[head] ?? '') || indentOf(lines[head]!) >= indent)) head -= 1;
+  // `) -> None:` ends a head of several lines
+  indent = indentOf(lines[head] ?? '');
+  while (head > 0 && /^\s*[)\]]/.test(lines[head] ?? '')) {
+    head -= 1;
+    while (head > 0 && (isBlank(lines[head] ?? '') || indentOf(lines[head]!) > indent)) head -= 1;
+  }
+  const isMethod = /^\s*(?:async\s+)?def\b/.test(lines[head] ?? '');
+  if (!isMethod) return message !== undefined && !STUB_THROW_RE.test(message);
+
+  // The text of the method, which has a docstring at most, with its decorators
+  let start = head;
+  while (start > 0 && /^\s*@/.test(lines[start - 1] ?? '')) start -= 1;
+  if (ABSTRACT_METHOD_RE.test(lines.slice(start, raiseIndex).join('\n'))) return true;
+
+  // The class: `class Shape(ABC):`
+  for (let i = head - 1; i >= 0; i--) {
+    const line = lines[i] ?? '';
+    if (isBlank(line) || indentOf(line) >= indentOf(lines[head]!)) continue;
+    return /^\s*class\s+(?:_*Abstract|\w+.*\b(?:ABC|ABCMeta|Protocol)\b)/.test(line);
+  }
+  return false;
+}
+
 /** The text of the comment in a line, without the `#`. */
 function pythonComment(line: string): string {
   return /#+(.*)$/.exec(line)?.[1] ?? '';
 }
 
-function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
+/** What the diff shows of a file, with each line at its place. */
+function linesOfDiff(file: DiffFile): string[] {
+  const lines: string[] = [];
+  for (const { addedLines } of file.hunks) {
+    for (const { lineNumber, content } of addedLines) lines[lineNumber - 1] = content;
+  }
+  return Array.from(lines, (line) => line ?? '');
+}
+
+function analyzeAddedLinesGeneric(file: DiffFile, content: string | null): Finding[] {
   const findings: Finding[] = [];
   const isTestFile = TEST_FILE_PATTERN.test(file.path);
   const isPython = PYTHON_EXT.test(file.path);
   const isGo = GO_EXT.test(file.path);
   const isRust = RUST_EXT.test(file.path);
+  const pythonLines = isPython ? (content?.split(/\r?\n/) ?? linesOfDiff(file)) : [];
 
   // `except:`, `except A as e:`, `except (A, B):`, `except* A:` and, since Python 3.14, `except A, B:`
   const pyExceptHeaderRe = /^except(?:\s*\*)?\s*(?:\([^)]*\)|[\w.]+(?:\s*,\s*[\w.]+)*)?(?:\s+as\s+\w+)?\s*:/;
@@ -472,7 +531,11 @@ function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
           }
         }
 
-        if (!isComment && /\braise\s+NotImplementedError\b/.test(trimmed)) {
+        if (
+          !isComment &&
+          /\braise\s+NotImplementedError\b/.test(trimmed) &&
+          !isMeantNotImplementedError(pythonLines, lineObj.lineNumber)
+        ) {
           findings.push({
             ruleId: 'slop/hollow-function',
             pillar: 'slop',
@@ -583,14 +646,13 @@ export function analyzeSlop(ctx: RuleContext): Finding[] {
       continue;
     }
 
-    if (JS_TS_EXT.test(file.path)) {
-      const content = ctx.readHeadFile(file.path);
-      if (content !== null) {
-        findings.push(...analyzeJsTsAst(file, content));
-      }
+    const isJsTs = JS_TS_EXT.test(file.path);
+    const content = isJsTs || PYTHON_EXT.test(file.path) ? ctx.readHeadFile(file.path) : null;
+    if (isJsTs && content !== null) {
+      findings.push(...analyzeJsTsAst(file, content));
     }
 
-    findings.push(...analyzeAddedLinesGeneric(file));
+    findings.push(...analyzeAddedLinesGeneric(file, content));
   }
 
   return findings;
