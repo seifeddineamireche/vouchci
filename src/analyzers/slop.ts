@@ -46,6 +46,9 @@ const GO_ERR_CHECK = String.raw`\bif\s+(?:[^{};]*;\s*)?(?:\w*[eE]rr\w*|e)\s*!=\s
 const GO_EMPTY_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}\}`);
 const GO_OPEN_ERR_RE = new RegExp(String.raw`${GO_ERR_CHECK}$`);
 
+// Nobody writes a line this long: it is the output of a bundler, whatever the folder is called
+const MINIFIED_LINE_LENGTH = 1000;
+
 function hasAddedLineInRange(addedLines: Set<number>, startLine: number, endLine: number): boolean {
   for (let l = startLine; l <= endLine; l++) {
     if (addedLines.has(l)) return true;
@@ -367,7 +370,7 @@ function analyzeJsTsAst(file: DiffFile, content: string): Finding[] {
     }
   });
 
-  return findings;
+  return findings.filter((f) => (sourceLines[(f.line ?? 1) - 1] ?? '').length < MINIFIED_LINE_LENGTH);
 }
 
 function analyzeAddedLinesGeneric(file: DiffFile): Finding[] {
