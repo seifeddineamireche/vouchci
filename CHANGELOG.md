@@ -10,6 +10,9 @@
 - `slop/empty-catch` accepts any comment that says why the block is empty, not only one with a word like "ignore" or
   "expected". A `TODO` or code that was commented out is still reported. This works in JavaScript, Python and Go.
 - `slop/empty-catch` finds `if err != nil {}` in Go with only a `TODO` inside.
+- `slop/hollow-function` leaves out methods that subclasses have to write (`@abstractmethod`, `ABC`, "must override") and
+  messages that something is not supported (`raise NotImplementedError("Windows has no fork")` under an `if`). It finds
+  `throw new Error("Method not implemented.")`, which editors write for a missing method.
 - `slop/lint-suppression` finds `# flake8: noqa`, `# ruff: noqa`, `# mypy: ignore-errors`, `# pyright: ignore` and
   `# pylint: disable`, and leaves out comments that only mention a directive. `slop/hollow-function` leaves out
   `raise NotImplementedError`, `todo!()` and `panic("not implemented")` in comments.

@@ -141,7 +141,7 @@ VouchCI maintains a single **sticky PR comment** (`<!-- vouchci:report -->`) upd
 
 ### 1. AI-Slop & Structural Analysis (TypeScript AST + Multi-Language)
 - `slop/empty-catch` — Empty `catch {}` / `.catch(() => {})` (JS/TS), `except: pass` / `except* E: ...` (Python), empty `if err != nil {}` / `if err := f(); err != nil {}` (Go).
-- `slop/hollow-function` — Empty named functions, `throw new Error("Not implemented")`, `raise NotImplementedError`, Rust `todo!()`/`unimplemented!()`, and `TODO`-commented stub returns.
+- `slop/hollow-function` — Empty named functions, `throw new Error("Not implemented")`, `raise NotImplementedError`, Rust `todo!()`/`unimplemented!()`, and `TODO`-commented stub returns. A method that subclasses have to write is left out: in a class with `ABC`, with `@abstractmethod`, or with a message such as "subclasses must override this". So is a message that something is not supported.
 - `slop/type-escape` — Added `as any`, `: any`, `@ts-nocheck`, `@ts-ignore`, and bare `@ts-expect-error` without justification (scanned via TS AST & comment scanner — never false-positives on Markdown or string literals).
 - `slop/lint-suppression` — Newly introduced `eslint-disable`, `biome-ignore`, `oxlint-disable`, `# noqa`, `# type: ignore`, `# pyright: ignore`, `# mypy: ignore-errors`, `# pylint: disable`, or `//nolint`. A comment that only mentions one of them does not count.
 - `slop/debugger` — Leftover `debugger;` statements (`error`).
