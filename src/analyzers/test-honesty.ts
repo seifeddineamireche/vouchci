@@ -683,17 +683,72 @@ const ASSERTION_LINE_RE =
 const JS_CONTEXT_ASSERTION_LINE_RE =
   /\bt\.(?:is|not|like|true|false|truthy|falsy|throws|throwsAsync|notThrows|regex|snapshot|equals?|same|ok|notOk|match|rejects|(?:deep|not|strict)[A-Z]\w*)\s*\(|\.should\b/;
 
+function isAssertionLine(trimmed: string, isJs: boolean): boolean {
+  return (
+    !isCommentOrImportLine(trimmed) &&
+    (ASSERTION_LINE_RE.test(trimmed) || (isJs && JS_CONTEXT_ASSERTION_LINE_RE.test(trimmed)))
+  );
+}
+
 function countAssertionLines(file: DiffFile, side: 'addedLines' | 'removedLines'): number {
   const isJs = JS_TS_FILE.test(file.path);
   let count = 0;
   for (const hunk of file.hunks) {
     for (const { content } of hunk[side]) {
-      const trimmed = content.trim();
-      if (isCommentOrImportLine(trimmed)) continue;
-      if (ASSERTION_LINE_RE.test(trimmed) || (isJs && JS_CONTEXT_ASSERTION_LINE_RE.test(trimmed))) count += 1;
+      if (isAssertionLine(content.trim(), isJs)) count += 1;
     }
   }
   return count;
+}
+
+// The line that starts a test, with its name: `def test_a(`, `func TestA(`, `fn a(`, `it('a'`
+const TEST_NAME_RE =
+  /^(?:async\s+)?def\s+(test\w*)|^func\s+((?:Test|Benchmark|Fuzz|Example)\w*)|^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)|^(?:await\s+)?(?:it|test|specify)\b[\w.]*\s*\(\s*(?:'([^']+)'|"([^"]+)"|`([^`]+)`)/;
+
+/** The assertions on one side of the diff which stand in a test that is on that side too, each with the name of the test. */
+function assertionsOfWholeTests(file: DiffFile, side: 'addedLines' | 'removedLines'): string[] {
+  const isJs = JS_TS_FILE.test(file.path);
+  const assertions: string[] = [];
+  for (const hunk of file.hunks) {
+    let testName: string | undefined;
+    for (const { content } of hunk[side]) {
+      const trimmed = content.trim();
+      testName = TEST_NAME_RE.exec(trimmed)?.slice(1).find(Boolean) ?? testName;
+      if (testName !== undefined && isAssertionLine(trimmed, isJs)) assertions.push(`${testName}\n${trimmed}`);
+    }
+  }
+  return assertions;
+}
+
+/** The values of `from` that are not in `without`, where each value takes away one that is equal. */
+function subtract(from: string[], without: string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const value of without) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return from.filter((value) => {
+    const count = counts.get(value) ?? 0;
+    if (count > 0) counts.set(value, count - 1);
+    return count === 0;
+  });
+}
+
+/** Counts, for each test file that stays, the assertions that went to another test file together with their test. */
+function countMovedAssertions(files: DiffFile[]): Map<DiffFile, number> {
+  let gained: string[] = [];
+  const lost = new Map<DiffFile, string[]>();
+  for (const file of files) {
+    const removed = assertionsOfWholeTests(file, 'removedLines');
+    const added = assertionsOfWholeTests(file, 'addedLines');
+    gained = gained.concat(subtract(added, removed));
+    lost.set(file, subtract(removed, added));
+  }
+
+  const moved = new Map<DiffFile, number>();
+  for (const [file, assertions] of lost) {
+    const rest = subtract(gained, assertions);
+    moved.set(file, gained.length - rest.length);
+    gained = rest;
+  }
+  return moved;
 }
 
 /** The `if` that a Python or Go line stands under, found by its indentation, tells whether the line always runs. */
@@ -727,7 +782,7 @@ function subjectName(filePath: string): string {
  * A test file that is gone takes its assertions with it. That is fine when they moved to another test file,
  * or when the code that they tested is gone too.
  */
-function analyzeDeletedTestFiles(files: DiffFile[]): Finding[] {
+function analyzeDeletedTestFiles(files: DiffFile[], movedFromOtherFiles: number): Finding[] {
   const findings: Finding[] = [];
   const isTest = (f: DiffFile): boolean => TEST_FILE_PATTERN.test(f.path);
   const deletedSubjects = new Set(
@@ -737,7 +792,7 @@ function analyzeDeletedTestFiles(files: DiffFile[]): Finding[] {
     .filter((f) => f.status !== 'deleted' && isTest(f))
     .reduce(
       (sum, f) => sum + Math.max(0, countAssertionLines(f, 'addedLines') - countAssertionLines(f, 'removedLines')),
-      0,
+      -movedFromOtherFiles,
     );
 
   for (const file of files) {
@@ -760,7 +815,7 @@ function analyzeDeletedTestFiles(files: DiffFile[]): Finding[] {
   return findings;
 }
 
-function analyzeTestDiffGeneric(file: DiffFile, content: string | null): Finding[] {
+function analyzeTestDiffGeneric(file: DiffFile, content: string | null, movedAssertions: number): Finding[] {
   const findings: Finding[] = [];
   const isPython = /\.py$/i.test(file.path);
   const isGo = /\.go$/i.test(file.path);
@@ -859,16 +914,17 @@ function analyzeTestDiffGeneric(file: DiffFile, content: string | null): Finding
   if (
     (file.status === 'modified' || file.status === 'renamed') &&
     fileRemovedAssertions > 0 &&
-    fileAddedAssertions < fileRemovedAssertions
+    fileAddedAssertions + movedAssertions < fileRemovedAssertions
   ) {
-    const netDropped = fileRemovedAssertions - fileAddedAssertions;
+    const netDropped = fileRemovedAssertions - fileAddedAssertions - movedAssertions;
+    const moved = movedAssertions > 0 ? `, ${movedAssertions} moved to another test file` : '';
     findings.push({
       ruleId: 'test-honesty/assertion-removed',
       pillar: 'test-honesty',
       severity: 'warning',
       file: file.path,
       line: firstDropLine ?? 1,
-      message: `${netDropped} test assertion${netDropped === 1 ? '' : 's'} removed without replacement in this file (${fileRemovedAssertions} removed, ${fileAddedAssertions} added).`,
+      message: `${netDropped} test assertion${netDropped === 1 ? '' : 's'} removed without replacement in this file (${fileRemovedAssertions} removed, ${fileAddedAssertions} added${moved}).`,
       suggestion: 'Verify the agent did not delete assertions just to make CI pass.',
     });
   }
@@ -878,20 +934,25 @@ function analyzeTestDiffGeneric(file: DiffFile, content: string | null): Finding
 
 export function analyzeTestHonesty(ctx: RuleContext): Finding[] {
   const findings: Finding[] = [];
+  const testFiles = ctx.files.filter(
+    (file) =>
+      file.status !== 'deleted' &&
+      !file.isBinary &&
+      // Rust keeps its unit tests in the source files
+      (TEST_FILE_PATTERN.test(file.path) || RUST_FILE.test(file.path)),
+  );
+  const moved = countMovedAssertions(testFiles);
 
-  for (const file of ctx.files) {
-    if (file.status === 'deleted' || file.isBinary) continue;
-    // Rust keeps its unit tests in the source files
-    if (!TEST_FILE_PATTERN.test(file.path) && !RUST_FILE.test(file.path)) continue;
-
+  for (const file of testFiles) {
     const content = ctx.readHeadFile(file.path);
     if (content !== null && JS_TS_FILE.test(file.path)) {
       findings.push(...analyzeJsTsTestAst(file, content, ctx.readHeadFile));
     }
 
-    findings.push(...analyzeTestDiffGeneric(file, content));
+    findings.push(...analyzeTestDiffGeneric(file, content, moved.get(file) ?? 0));
   }
 
-  findings.push(...analyzeDeletedTestFiles(ctx.files.filter((f) => !f.isBinary)));
+  const movedInTotal = [...moved.values()].reduce((sum, count) => sum + count, 0);
+  findings.push(...analyzeDeletedTestFiles(ctx.files.filter((f) => !f.isBinary), movedInTotal));
   return findings;
 }
