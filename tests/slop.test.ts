@@ -62,6 +62,26 @@ describe('analyzeSlop', () => {
     assert.ok(ids.includes('slop/debugger'), 'expected slop/debugger');
   });
 
+  it('takes a comment that says why a catch block is empty for an answer', () => {
+    const emptyCatches = (comment: string): number => {
+      const code = `export function f() {\n  try { g() } catch {\n${comment}\n  }\n  g().catch(() => {\n${comment}\n  })\n}\n`;
+      return analyzeSlop(makeContext('src/f.ts', code)).filter((f) => f.ruleId === 'slop/empty-catch').length;
+    };
+
+    assert.equal(emptyCatches('    // A pointer that cannot be decoded, such as `#/100%`, leads to nothing.'), 0);
+    assert.equal(emptyCatches('    /* the file may be gone already */'), 0);
+    assert.equal(emptyCatches('    /**\n     * Old browsers have no clipboard.\n     */'), 0);
+    assert.equal(emptyCatches('    // الملف قد يكون محذوفا من قبل'), 0);
+    assert.equal(emptyCatches('    // ignore'), 0);
+
+    assert.equal(emptyCatches(''), 2);
+    assert.equal(emptyCatches('    // error'), 2);
+    assert.equal(emptyCatches('    // TODO: show this to the user'), 2);
+    assert.equal(emptyCatches('    // Handle the error here if needed'), 2);
+    assert.equal(emptyCatches("    // console.error('could not read the file', err);"), 2);
+    assert.equal(emptyCatches("    // logger.warn('could not read the file')"), 2);
+  });
+
   it('does NOT trigger false positives on clean code or intentional catch comments', () => {
     const code = [
       'export function safeParse(raw: string): unknown {',
