@@ -82,6 +82,19 @@ describe('analyzeSlop', () => {
     assert.equal(emptyCatches("    // logger.warn('could not read the file')"), 2);
   });
 
+  it('leaves out minified code, but not the secrets in it', () => {
+    const statement = 'try{g()}catch{}console.log(1);debugger;';
+    const bundle = `/* banner */\n${statement.repeat(40)}\n`;
+    assert.deepEqual(analyzeSlop(makeContext('builds/app-client.mjs', bundle)), []);
+
+    const written = analyzeSlop(makeContext('builds/app-client.mjs', `${bundle}debugger;\n`));
+    assert.deepEqual(written.map((f) => [f.ruleId, f.line]), [['slop/debugger', 3]]);
+
+    const key = ['AKIA', 'QWERTYUIOPASDFGH'].join('');
+    const leak = analyzeSlop(makeContext('builds/app-client.mjs', `${bundle}${statement.repeat(40)}k="${key}";\n`));
+    assert.deepEqual(leak.map((f) => f.ruleId), ['security/hardcoded-secret']);
+  });
+
   it('does NOT trigger false positives on clean code or intentional catch comments', () => {
     const code = [
       'export function safeParse(raw: string): unknown {',

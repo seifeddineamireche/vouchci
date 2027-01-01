@@ -11,6 +11,7 @@
   "expected". A `TODO` or code that was commented out is still reported.
 - `agent-budget/token-bloat` no longer fails a change because the files were over `maxTotalTokens` before it. Such a change
   gets an `info`, and only when the total grows. Moving text from one agent file to another is not reported.
+- The `slop/*` rules for JavaScript leave out minified lines, in any folder. Secrets in them are still found.
 - The rule folders of Cline, Windsurf and Devin, `.gemini/settings.json` and `.devin/mcp_config.json` are checked too.
 
 ## 0.1.2 - 2026-12-25
