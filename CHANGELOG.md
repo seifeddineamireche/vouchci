@@ -9,6 +9,8 @@
   file of the test folders that it imports.
 - `slop/empty-catch` accepts any comment that says why the block is empty, not only one with a word like "ignore" or
   "expected". A `TODO` or code that was commented out is still reported.
+- `agent-budget/token-bloat` no longer fails a change because the files were over `maxTotalTokens` before it. Such a change
+  gets an `info`, and only when the total grows. Moving text from one agent file to another is not reported.
 - The rule folders of Cline, Windsurf and Devin, `.gemini/settings.json` and `.devin/mcp_config.json` are checked too.
 
 ## 0.1.2 - 2026-12-25
