@@ -241,6 +241,51 @@ describe('cases that VouchCI used to miss or to report wrongly', () => {
     assert.deepEqual(run(deleted('test/helper.ts', ['export const a = 1;'])), []);
   });
 
+  it('does not count the assertions of a test that moved to another file as removed', () => {
+    const changed = (path: string, lines: string[]): string => {
+      const count = (sign: string): number => lines.filter((l) => l.startsWith(sign)).length;
+      return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,${count('-')} +1,${count('+')} @@\n${lines.join('\n')}\n`;
+    };
+    const run = (...diffs: string[]): string[] =>
+      analyzeTestHonesty({
+        cwd: '.',
+        files: parseUnifiedDiff(diffs.join('')),
+        config: DEFAULT_CONFIG,
+        readHeadFile: () => null,
+        readBaseFile: () => null,
+      })
+        .filter((f) => f.ruleId === 'test-honesty/assertion-removed')
+        .map((f) => `${f.file}: ${f.message}`);
+
+    const moves: Array<[from: string, to: string, test: string[]]> = [
+      ['tests/test_main.py', 'tests/test_hash.py', ['def test_hash():', '    assert hash(a) == 1', '    assert hash(b) == 2']],
+      ['main_test.go', 'hash_test.go', ['func TestHash(t *testing.T) {', '  assert.Equal(t, hash(a), 1)', '  assert.Equal(t, hash(b), 2)', '}']],
+      ['tests/main.rs', 'src/hash.rs', ['async fn hashes() {', '  assert_eq!(hash(a), 1);', '  assert_eq!(hash(b), 2);', '}']],
+      ['test/main.test.ts', 'test/hash.test.ts', ["it('hashes', () => {", '  expect(hash(a)).toBe(1);', '  expect(hash(b)).toBe(2);', '});']],
+    ];
+    for (const [from, to, test] of moves) {
+      const removed = changed(from, test.map((l) => `-${l}`));
+      const message = (count: string): string => `${from}: ${count}`;
+      const reported = message('2 test assertions removed without replacement in this file (2 removed, 0 added).');
+      assert.deepEqual(run(removed), [reported]);
+      // The indentation may change on the way
+      assert.deepEqual(run(removed, changed(to, test.map((l) => `+    ${l}`))), []);
+      assert.deepEqual(run(removed, changed(to, test.filter((_, i) => i !== 2).map((l) => `+${l}`))), [
+        message('1 test assertion removed without replacement in this file (2 removed, 0 added, 1 moved to another test file).'),
+      ]);
+      // The same line in another test, in a test that was there before, or in code which is no test
+      assert.deepEqual(run(removed, changed(to, test.map((l) => `+${l.replace(/hash(?=\()|(?<=test_)hash|Hash|hashes/, 'other')}`))), [reported]);
+      assert.deepEqual(run(removed, changed(to, test.slice(1).map((l) => `+${l}`))), [reported]);
+      assert.deepEqual(run(removed, changed(to, test.flatMap((l) => [`-  ${l}`, `+${l}`]))), [reported]);
+      assert.deepEqual(run(removed, changed('docs/hash.md', test.map((l) => `+${l}`))), [reported]);
+      // The moved assertions do not make up for a deleted test file as well
+      const gone = changed('test/old.test.ts', ['-expect(a).toBe(1);']).replace('+++ b/test/old.test.ts', '+++ /dev/null').replace('\n---', '\ndeleted file mode 100644\n---');
+      assert.deepEqual(run(removed, gone, changed(to, test.map((l) => `+${l}`))), [
+        'test/old.test.ts: Test file deleted with 1 assertion, and no other test file gained as many.',
+      ]);
+    }
+  });
+
   it('reports a config change that makes it check less, whatever the new config says', async () => {
     const { dir } = makeRepo(
       { 'vouchci.config.json': '{"failOn":"warning"}' },
